@@ -1,0 +1,199 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id               String   @id @default(uuid())
+  full_name        String
+  email            String   @unique
+  username         String   @unique
+  password_hash    String
+  role             String   // "ADMIN" | "STAFF"
+  phone_number     String?
+  address          String?
+  profile_image    String?
+  account_status   String   @default("ACTIVE") // "ACTIVE" | "INACTIVE"
+  created_at       DateTime @default(now())
+  updated_at       DateTime @updatedAt
+
+  farrow_records    FarrowRecord[]
+  financial_records FinancialRecord[]
+}
+
+model BreedingStock {
+  id                 String   @id @default(uuid())
+  pig_id             String   @unique
+  tag_number         String?
+  breed              String
+  gender             String   // "BOAR" | "SOW" | "GILT"
+  birth_date         DateTime
+  age                Int?
+  weight             Float?
+  bloodline          String?
+  breeding_status    String?
+  vaccination_status String?
+  farm_section       String?
+  notes              String?
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
+
+  mating_sows         MatingRecord[] @relation("SowMating")
+  mating_boars        MatingRecord[] @relation("BoarMating")
+  farrow_records      FarrowRecord[]
+  weaning_records     WeaningRecord[]
+  health_records      HealthRecord[]
+  breeding_schedules  BreedingSchedule[]
+  performance_records PerformanceRecord[]
+}
+
+model MatingRecord {
+  id                   String   @id @default(uuid())
+  sow_id               String
+  boar_id              String
+  heat_date            DateTime?
+  mating_date          DateTime
+  mating_method        String?
+  technician           String?
+  expected_farrow_date DateTime?
+  pregnancy_status     String?
+  notes                String?
+  created_at           DateTime @default(now())
+
+  sow  BreedingStock @relation("SowMating", fields: [sow_id], references: [id])
+  boar BreedingStock @relation("BoarMating", fields: [boar_id], references: [id])
+}
+
+model FarrowRecord {
+  id               String   @id @default(uuid())
+  sow_id           String
+  farrow_date      DateTime
+  total_born       Int
+  born_alive       Int
+  stillborn        Int
+  weak_piglets     Int
+  male_piglets     Int
+  female_piglets   Int
+  complications    String?
+  staff_id         String?
+  notes            String?
+  created_at       DateTime @default(now())
+
+  sow   BreedingStock @relation(fields: [sow_id], references: [id])
+  staff User?         @relation(fields: [staff_id], references: [id])
+}
+
+model WeaningRecord {
+  id               String   @id @default(uuid())
+  sow_id           String
+  batch_number     String
+  weaning_date     DateTime
+  piglets_weaned   Int
+  average_weight   Float
+  mortality        Int
+  feed_consumption Float?
+  transfer_pen     String?
+  remarks          String?
+  created_at       DateTime @default(now())
+
+  sow BreedingStock @relation(fields: [sow_id], references: [id])
+}
+
+model HealthRecord {
+  id              String   @id @default(uuid())
+  pig_id          String
+  illness         String
+  symptoms        String?
+  diagnosis       String?
+  medication      String?
+  dosage          String?
+  veterinarian    String?
+  treatment_date  DateTime
+  recovery_status String?
+  notes           String?
+  created_at      DateTime @default(now())
+
+  pig BreedingStock @relation(fields: [pig_id], references: [id])
+}
+
+model BreedingSchedule {
+  id               String   @id @default(uuid())
+  pig_id           String
+  heat_cycle_date  DateTime?
+  planned_mating   DateTime?
+  pregnancy_check  DateTime?
+  expected_farrow  DateTime?
+  weaning_schedule DateTime?
+  assigned_staff   String?
+  status           String?
+  notes            String?
+  created_at       DateTime @default(now())
+
+  pig BreedingStock @relation(fields: [pig_id], references: [id])
+}
+
+model SalesRecord {
+  id               String   @id @default(uuid())
+  buyer_name       String
+  pig_id           String   // Could be a group id, so keeping as String without strict relation
+  category         String
+  quantity         Int
+  weight           Float
+  price_per_kg     Float
+  total_amount     Float
+  payment_status   String
+  sale_date        DateTime
+  delivery_status  String?
+  notes            String?
+  created_at       DateTime @default(now())
+}
+
+model FeedingSchedule {
+  id               String   @id @default(uuid())
+  pig_group        String
+  feed_type        String
+  feeding_time     String
+  quantity         Float
+  nutrition_type   String?
+  assigned_staff   String?
+  feeding_status   String?
+  notes            String?
+  created_at       DateTime @default(now())
+}
+
+model PerformanceRecord {
+  id                       String   @id @default(uuid())
+  pig_id                   String
+  current_weight           Float
+  daily_gain               Float?
+  feed_intake              Float?
+  feed_conversion_ratio    Float?
+  growth_rate              String?
+  health_score             Int?
+  reproductive_performance String?
+  mortality_risk           String?
+  overall_status           String?
+  created_at               DateTime @default(now())
+
+  pig BreedingStock @relation(fields: [pig_id], references: [id])
+}
+
+model FinancialRecord {
+  id               String   @id @default(uuid())
+  transaction_type String   // "INCOME" | "EXPENSE"
+  category         String
+  description      String
+  amount           Float
+  payment_method   String?
+  transaction_date DateTime
+  staff_id         String?
+  receipt_status   String?
+  notes            String?
+  created_at       DateTime @default(now())
+
+  staff User? @relation(fields: [staff_id], references: [id])
+}
