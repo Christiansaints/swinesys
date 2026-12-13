@@ -89,7 +89,7 @@ router.put('/:id', adminOnly, async (req: AuthRequest, res: Response): Promise<v
 
   try {
     // Prevent admin from demoting themselves
-    if (req.user?.id === req.params.id && role && role !== 'ADMIN') {
+    if (req.user?.id === req.params.id as string && role && role !== 'ADMIN') {
       res.status(400).json({ error: 'Cannot change your own role' });
       return;
     }
@@ -105,7 +105,7 @@ router.put('/:id', adminOnly, async (req: AuthRequest, res: Response): Promise<v
     if (password) updateData.password_hash = await bcrypt.hash(password, 10);
 
     const user = await prisma.user.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data: updateData,
       select: {
         id: true, full_name: true, email: true, username: true,
@@ -121,12 +121,12 @@ router.put('/:id', adminOnly, async (req: AuthRequest, res: Response): Promise<v
 
 // DELETE /api/users/:id — remove staff (admin only, cannot delete self)
 router.delete('/:id', adminOnly, async (req: AuthRequest, res: Response): Promise<void> => {
-  if (req.user?.id === req.params.id) {
+  if (req.user?.id === req.params.id as string) {
     res.status(400).json({ error: 'Cannot delete your own account' });
     return;
   }
   try {
-    await prisma.user.delete({ where: { id: req.params.id } });
+    await prisma.user.delete({ where: { id: req.params.id as string } });
     res.status(204).send();
   } catch (error: any) {
     console.error('[DELETE /users/:id]', error);
@@ -136,16 +136,16 @@ router.delete('/:id', adminOnly, async (req: AuthRequest, res: Response): Promis
 
 // PATCH /api/users/:id/toggle-status — activate/deactivate (admin only)
 router.patch('/:id/toggle-status', adminOnly, async (req: AuthRequest, res: Response): Promise<void> => {
-  if (req.user?.id === req.params.id) {
+  if (req.user?.id === req.params.id as string) {
     res.status(400).json({ error: 'Cannot deactivate your own account' });
     return;
   }
   try {
-    const user = await prisma.user.findUnique({ where: { id: req.params.id } });
+    const user = await prisma.user.findUnique({ where: { id: req.params.id as string } });
     if (!user) { res.status(404).json({ error: 'User not found' }); return; }
 
     const updated = await prisma.user.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data: { account_status: user.account_status === 'ACTIVE' ? 'INACTIVE' : 'ACTIVE' },
       select: { id: true, full_name: true, account_status: true }
     });

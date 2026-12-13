@@ -1,16 +1,38 @@
 import { Router, Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
-import { authenticateToken } from '../middleware/authMiddleware';
+import type { PrismaClient } from '@prisma/client';
+import prisma from '../config/db';
+import { z } from 'zod';
+import { authenticateToken, requireAdmin } from '../middleware/authMiddleware';
+import { resolveBreedingStockId } from '../utils/resolvePig';
 
-const prisma = new PrismaClient();
 
-export function createCrudRouter(modelName: keyof PrismaClient, dateFields: string[] = []) {
+export function createCrudRouter(
+  modelName: keyof PrismaClient,
+  dateFields: string[] = [],
+  resolveFields: string[] = [],
+  includeRelations: Record<string, boolean> = {},
+  bodySchema?: z.ZodType<Record<string, unknown>>,
+) {
   const router = Router();
   router.use(authenticateToken);
 
+  async function prepareData(body: Record<string, unknown>) {
+    const data = bodySchema ? bodySchema.parse(body) : { ...body };
+    for (const field of dateFields) {
+      const value = data[field];
+      if (value && (typeof value === 'string' || typeof value === 'number')) data[field] = new Date(value);
+    }
+    for (const field of resolveFields) {
+      if (data[field]) data[field] = await resolveBreedingStockId(String(data[field]));
+    }
+    return data;
+  }
+
   router.get('/', async (req: Request, res: Response) => {
     try {
-      const records = await (prisma[modelName] as any).findMany({ orderBy: { created_at: 'desc' } });
+      const query: any = { orderBy: { created_at: 'desc' } };
+      if (Object.keys(includeRelations).length > 0) query.include = includeRelations;
+      const records = await (prisma[modelName] as any).findMany(query);
       res.json(records);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -19,7 +41,7 @@ export function createCrudRouter(modelName: keyof PrismaClient, dateFields: stri
 
   router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     try {
-      const record = await (prisma[modelName] as any).findUnique({ where: { id: req.params.id } });
+      const record = await (prisma[modelName] as any).findUnique({ where: { id: req.params.id as string } });
       if (!record) {
         res.status(404).json({ error: 'Record not found' });
         return;
@@ -32,33 +54,27 @@ export function createCrudRouter(modelName: keyof PrismaClient, dateFields: stri
 
   router.post('/', async (req: Request, res: Response) => {
     try {
-      const data = { ...req.body };
-      dateFields.forEach(field => {
-        if (data[field]) data[field] = new Date(data[field]);
-      });
+      const data = await prepareData(req.body);
       const record = await (prisma[modelName] as any).create({ data });
       res.status(201).json(record);
     } catch (error: any) {
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error instanceof z.ZodError ? 'Check the values entered for this record.' : error.message });
     }
   });
 
   router.put('/:id', async (req: Request, res: Response) => {
     try {
-      const data = { ...req.body };
-      dateFields.forEach(field => {
-        if (data[field]) data[field] = new Date(data[field]);
-      });
-      const record = await (prisma[modelName] as any).update({ where: { id: req.params.id }, data });
+      const data = await prepareData(req.body);
+      const record = await (prisma[modelName] as any).update({ where: { id: req.params.id as string }, data });
       res.json(record);
     } catch (error: any) {
-      res.status(400).json({ error: error.message });
+      res.status(400).json({ error: error instanceof z.ZodError ? 'Check the values entered for this record.' : error.message });
     }
   });
 
-  router.delete('/:id', async (req: Request, res: Response) => {
+  router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
     try {
-      await (prisma[modelName] as any).delete({ where: { id: req.params.id } });
+      await (prisma[modelName] as any).delete({ where: { id: req.params.id as string } });
       res.status(204).send();
     } catch (error: any) {
       res.status(400).json({ error: error.message });

@@ -23,6 +23,70 @@ model User {
 
   farrow_records    FarrowRecord[]
   financial_records FinancialRecord[]
+  refresh_sessions  RefreshSession[]
+}
+
+model RefreshSession {
+  id         String    @id @default(uuid())
+  user_id    String
+  expires_at DateTime
+  revoked_at DateTime?
+
+  user   User           @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  tokens RefreshToken[]
+
+  @@index([user_id, expires_at])
+}
+
+model RefreshToken {
+  token_hash String    @id
+  session_id String
+  used_at    DateTime?
+
+  session RefreshSession @relation(fields: [session_id], references: [id], onDelete: Cascade)
+
+  @@index([session_id])
+}
+
+model AuthRateLimit {
+  key        String   @id
+  hits       Int
+  expires_at DateTime
+
+  @@index([expires_at])
+}
+
+model OfflineSubmission {
+  id          String   @id
+  user_id     String
+  fingerprint String
+  status_code Int?
+  created_at  DateTime @default(now())
+}
+
+enum BatchHealthRisk {
+  NORMAL
+  AT_RISK
+  CRITICAL
+}
+
+enum BatchHealthSource {
+  LSTM
+  RULE_BASED
+}
+
+model BatchHealthPrediction {
+  id             String            @id @default(uuid())
+  batch_number   String
+  risk           BatchHealthRisk
+  source         BatchHealthSource
+  indicators     Json
+  evidence       Json
+  fingerprint    String
+  checked_at     DateTime
+  recorded_at    DateTime          @default(now())
+
+  @@index([batch_number, checked_at])
 }
 
 model BreedingStock {
@@ -71,6 +135,9 @@ model MatingRecord {
 model FarrowRecord {
   id               String   @id @default(uuid())
   sow_id           String
+  litter_id        String?
+  boar_id          String?
+  mating_id        String?
   farrow_date      DateTime
   total_born       Int
   born_alive       Int
@@ -78,6 +145,9 @@ model FarrowRecord {
   weak_piglets     Int
   male_piglets     Int
   female_piglets   Int
+  mortality        Int      @default(0)
+  total_left       Int      @default(0)
+  weaning_due_date DateTime?
   complications    String?
   staff_id         String?
   notes            String?
@@ -88,24 +158,32 @@ model FarrowRecord {
 }
 
 model WeaningRecord {
-  id               String   @id @default(uuid())
-  sow_id           String
-  batch_number     String
-  weaning_date     DateTime
-  piglets_weaned   Int
-  average_weight   Float
-  mortality        Int
-  feed_consumption Float?
-  transfer_pen     String?
-  remarks          String?
-  created_at       DateTime @default(now())
+  id                String   @id @default(uuid())
+  sow_id            String
+  batch_number      String
+  farrow_id         String?
+  date_born         DateTime?
+  litter_id         String?
+  boar_id           String?
+  weaning_date      DateTime
+  piglets_weaned    Int
+  average_weight    Float
+  mortality         Int
+  total_left        Int      @default(0)
+  maturity_due_date DateTime?
+  current_age       Int      @default(0)
+  feed_consumption  Float?
+  transfer_pen      String?
+  remarks           String?
+  created_at        DateTime @default(now())
 
   sow BreedingStock @relation(fields: [sow_id], references: [id])
 }
 
 model HealthRecord {
   id              String   @id @default(uuid())
-  pig_id          String
+  pig_id          String?
+  administered_to String?
   illness         String
   symptoms        String?
   diagnosis       String?
@@ -117,7 +195,7 @@ model HealthRecord {
   notes           String?
   created_at      DateTime @default(now())
 
-  pig BreedingStock @relation(fields: [pig_id], references: [id])
+  pig BreedingStock? @relation(fields: [pig_id], references: [id])
 }
 
 model BreedingSchedule {
@@ -165,6 +243,29 @@ model FeedingSchedule {
   created_at       DateTime @default(now())
 }
 
+model FeedingCategory {
+  id                String   @id @default(uuid())
+  category_name     String   @unique
+  quantity_per_pig  Float    @default(0)
+  feed_type         String?
+  manual_pig_count  Int?
+  notes             String?
+  sort_order        Int      @default(0)
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+}
+
+model FeedInventory {
+  id                   String   @id @default(uuid())
+  feed_name            String
+  stock_quantity       Float    @default(0)
+  unit                 String   @default("kg")
+  low_stock_threshold  Float    @default(50)
+  notes                String?
+  created_at           DateTime @default(now())
+  updated_at           DateTime @updatedAt
+}
+
 model PerformanceRecord {
   id                       String   @id @default(uuid())
   pig_id                   String
@@ -193,7 +294,54 @@ model FinancialRecord {
   staff_id         String?
   receipt_status   String?
   notes            String?
+
+  quantity         Float?
+  unit_price       Float?
+  supplier         String?
+  receipt_number   String?
+  reference_id     String?  @unique
+
   created_at       DateTime @default(now())
 
   staff User? @relation(fields: [staff_id], references: [id])
+}
+
+model SystemSetting {
+  id                  String   @id @default("singleton")
+  breedingCycleConfig Json?
+  farmName            String?
+  farmOwner           String?
+  farmLocation        String?
+  farmCapacity        Int?
+  currency            String?
+  timezone            String?
+  notifFarrow         Boolean?
+  notifVaccine        Boolean?
+  notifSales          Boolean?
+  notifHealth         Boolean?
+  updated_at          DateTime @updatedAt
+}
+
+model Survey {
+  id              String    @id @default(uuid())
+  title           String
+  description     String?
+  survey_type     String    @default("general")
+  status          String    @default("ACTIVE")
+  target_audience String?
+  start_date      DateTime?
+  end_date        DateTime?
+  created_at      DateTime  @default(now())
+  updated_at      DateTime  @updatedAt
+}
+
+model PigletHistory {
+  id              String   @id @default(uuid())
+  batch_id        String   // Links to the litter or weaning batch
+  event_type      String   // "DEATH", "SALE", "TRANSFER"
+  quantity        Int
+  event_date      DateTime
+  notes           String?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
 }

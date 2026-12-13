@@ -1,13 +1,15 @@
 import React, { useState, useEffect } from "react";
+import { useFarmDataRefresh } from '@/hooks/useFarmDataRefresh';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SelectGroup, SelectLabel } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Wallet, Search, Plus, Download, TrendingUp, TrendingDown, DollarSign, Receipt, Edit, Trash2, MoreHorizontal } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Wallet, Search, Plus, Download, TrendingUp, TrendingDown, DollarSign, Receipt, Edit, Trash2, MoreHorizontal, FileText, PieChart as PieChartIcon } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,14 +19,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Legend } from "recharts";
-import api from '../services/api';
+import api, { submitFarmEntry } from '../services/api';
 import { toast } from 'sonner';
 
 const ITEMS_PER_PAGE = 8;
-
-const typeVariant: Record<string, "default" | "secondary" | "outline"> = {
-  "Income": "default", "Expense": "secondary"
-};
+const CHART_COLORS = ["#22c55e","#3b82f6","#f59e0b","#8b5cf6","#ef4444","#06b6d4","#ec4899","#84cc16"];
 
 export default function IncomeExpenditure() {
   const [search, setSearch] = useState("");
@@ -39,7 +38,11 @@ export default function IncomeExpenditure() {
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [currentRecord, setCurrentRecord] = useState<any>(null);
 
-  const [form, setForm] = useState({ transaction_type: "Income", category: "", description: "", amount: 0, payment_method: "Cash", transaction_date: "", receipt_status: "Issued", notes: "" });
+  const [form, setForm] = useState<any>({ 
+    transaction_type: "Income", category: "Pig Sales", description: "", amount: "", 
+    payment_method: "Cash", transaction_date: "", receipt_status: "Issued", notes: "",
+    quantity: "", unit_price: "", supplier: "", receipt_number: "" 
+  });
 
   const fetchData = () => {
     setLoading(true);
@@ -52,13 +55,26 @@ export default function IncomeExpenditure() {
   useEffect(() => {
     fetchData();
   }, []);
+  useFarmDataRefresh(fetchData);
 
   const handleSave = async () => {
+    if (typeof form.amount !== 'number' || !Number.isFinite(form.amount) || !form.transaction_date || !form.category) {
+      toast.error('Enter an amount, date, and category for the transaction.');
+      return;
+    }
+    const payload = {
+      ...form,
+      quantity: form.quantity === '' ? null : form.quantity,
+      unit_price: form.unit_price === '' ? null : form.unit_price,
+    };
     try {
       if (isEditOpen) {
-        await api.put(`/financials/${currentRecord.id}`, form);
+        await api.put(`/financials/${currentRecord.id}`, payload);
       } else {
-        await api.post('/financials', form);
+        if (!await submitFarmEntry('/financials', payload)) {
+          setIsAddOpen(false);
+          return;
+        }
       }
       setIsAddOpen(false);
       setIsEditOpen(false);
@@ -83,7 +99,11 @@ export default function IncomeExpenditure() {
   };
 
   const openAdd = () => {
-    setForm({ transaction_type: "Income", category: "", description: "", amount: 0, payment_method: "Cash", transaction_date: "", receipt_status: "Issued", notes: "" });
+    setForm({ 
+      transaction_type: "Income", category: "Pig Sales", description: "", amount: "", 
+      payment_method: "Cash", transaction_date: "", receipt_status: "Issued", notes: "",
+      quantity: "", unit_price: "", supplier: "", receipt_number: ""
+    });
     setIsAddOpen(true);
   };
 
@@ -91,13 +111,17 @@ export default function IncomeExpenditure() {
     setCurrentRecord(rec);
     setForm({
       transaction_type: rec.transaction_type || "Income", 
-      category: rec.category || "", 
+      category: rec.category || (rec.transaction_type === "Expense" ? "Feeds" : "Pig Sales"), 
       description: rec.description || "", 
-      amount: rec.amount || 0, 
+      amount: rec.amount || "", 
       payment_method: rec.payment_method || "Cash", 
       transaction_date: rec.transaction_date ? rec.transaction_date.substring(0, 10) : "", 
       receipt_status: rec.receipt_status || "Issued", 
-      notes: rec.notes || ""
+      notes: rec.notes || "",
+      quantity: rec.quantity || "",
+      unit_price: rec.unit_price || "",
+      supplier: rec.supplier || "",
+      receipt_number: rec.receipt_number || ""
     });
     setIsEditOpen(true);
   };
@@ -107,36 +131,61 @@ export default function IncomeExpenditure() {
     (typeFilter === "all" || r.transaction_type === typeFilter) &&
     (categoryFilter === "all" || r.category === categoryFilter)
   );
-  const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE) || 1;
-  const paginated = filtered.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
+  
+  const sortedFiltered = [...filtered].sort((a, b) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime());
+  const totalPages = Math.ceil(sortedFiltered.length / ITEMS_PER_PAGE) || 1;
+  const paginated = sortedFiltered.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
 
   const totalIncome = records.filter(r => r.transaction_type === "Income").reduce((s, r) => s + Number(r.amount), 0);
   const totalExpense = records.filter(r => r.transaction_type === "Expense").reduce((s, r) => s + Number(r.amount), 0);
   const netProfit = totalIncome - totalExpense;
 
-  const categories = [...new Set(records.map(r => r.category))];
-
-  // Build monthly cash-flow from live records
   const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-  const monthlyFlow = months.map((month, i) => ({
-    month,
-    income: records.filter(r => r.transaction_type === "Income" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0),
-    expense: records.filter(r => r.transaction_type === "Expense" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0),
-  }));
+  const monthlyFlow = months.map((month, i) => {
+    const income = records.filter(r => r.transaction_type === "Income" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0);
+    const expense = records.filter(r => r.transaction_type === "Expense" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0);
+    return { month, income, expense, net: income - expense };
+  }).filter(m => m.income > 0 || m.expense > 0);
 
-  // Build expense breakdown by category from live records
-  const CHART_COLORS = ["#22c55e","#3b82f6","#f59e0b","#8b5cf6","#ef4444","#06b6d4","#ec4899","#84cc16"];
+  const incomeBreakdownList = records
+    .filter(r => r.transaction_type === "Income")
+    .reduce((acc: any, r) => {
+      const dateStr = new Date(r.transaction_date).toLocaleDateString();
+      const key = `${r.category}_${dateStr}`;
+      if (!acc[key]) acc[key] = { category: r.category, date: dateStr, amount: 0 };
+      acc[key].amount += Number(r.amount);
+      return acc;
+    }, {});
+  const incomeBreakdownTable = Object.values(incomeBreakdownList).sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+  const incomeCats = [...new Set(records.filter(r => r.transaction_type === "Income").map(r => r.category))];
+  const incomePieData = incomeCats.map((cat, i) => ({
+    name: cat as string,
+    value: records.filter(r => r.transaction_type === "Income" && r.category === cat).reduce((s, r) => s + Number(r.amount), 0),
+    color: CHART_COLORS[i % CHART_COLORS.length],
+  })).filter(d => d.value > 0);
+
+  const expenseBreakdownList = records
+    .filter(r => r.transaction_type === "Expense")
+    .reduce((acc: any, r) => {
+      const dateStr = new Date(r.transaction_date).toLocaleDateString();
+      const key = `${r.category}_${dateStr}`;
+      if (!acc[key]) acc[key] = { category: r.category, date: dateStr, amount: 0 };
+      acc[key].amount += Number(r.amount);
+      return acc;
+    }, {});
+  const expenseBreakdownTable = Object.values(expenseBreakdownList).sort((a: any, b: any) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
   const expenseCats = [...new Set(records.filter(r => r.transaction_type === "Expense").map(r => r.category))];
-  const expenseBreakdown = expenseCats.map((cat, i) => ({
-    name: cat,
+  const expensePieData = expenseCats.map((cat, i) => ({
+    name: cat as string,
     value: records.filter(r => r.transaction_type === "Expense" && r.category === cat).reduce((s, r) => s + Number(r.amount), 0),
     color: CHART_COLORS[i % CHART_COLORS.length],
-  }));
-
+  })).filter(d => d.value > 0);
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Income & Expenditure</h1>
           <p className="text-muted-foreground">Track all farm financial transactions, revenue streams, and expenses</p>
@@ -154,118 +203,229 @@ export default function IncomeExpenditure() {
         <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Transactions</CardTitle><Receipt className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{records.length}</div><p className="text-xs text-muted-foreground">Recorded this period</p></CardContent></Card>
       </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <Card>
-          <CardHeader><CardTitle>Income vs Expenses</CardTitle><CardDescription>Monthly cash flow comparison</CardDescription></CardHeader>
-          <CardContent className="h-[220px]">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={monthlyFlow}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                <XAxis dataKey="month" fontSize={12} tickLine={false} axisLine={false} />
-                <YAxis fontSize={12} tickLine={false} axisLine={false} tickFormatter={v => `₱${(v/1000).toFixed(0)}k`} />
-                <Tooltip formatter={(v: number) => `₱${v.toLocaleString()}`} />
-                <Legend />
-                <Bar dataKey="income" name="Income" fill="#22c55e" radius={[4,4,0,0]} />
-                <Bar dataKey="expense" name="Expense" fill="#ef4444" radius={[4,4,0,0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader><CardTitle>Expense Breakdown</CardTitle><CardDescription>Distribution by category</CardDescription></CardHeader>
-          <CardContent className="h-[220px] flex items-center">
-            <ResponsiveContainer width="50%" height="100%">
-              <PieChart>
-                <Pie data={expenseBreakdown} dataKey="value" cx="50%" cy="50%" outerRadius={80} paddingAngle={3}>
-                  {expenseBreakdown.map((entry, i) => <Cell key={i} fill={entry.color} />)}
-                </Pie>
-                <Tooltip formatter={(v: number) => `₱${v.toLocaleString()}`} />
-              </PieChart>
-            </ResponsiveContainer>
-            <div className="flex flex-col gap-2 ml-2">
-              {expenseBreakdown.map(e => (
-                <div key={e.name} className="flex items-center gap-2 text-xs">
-                  <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: e.color }} />
-                  <span className="text-muted-foreground">{e.name}</span>
-                </div>
-              ))}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      <Tabs defaultValue="ledger" className="w-full">
+        <TabsList className="mb-4">
+          <TabsTrigger value="ledger"><FileText className="w-4 h-4 mr-2" /> Transaction Ledger</TabsTrigger>
+          <TabsTrigger value="summary"><TrendingUp className="w-4 h-4 mr-2" /> Monthly Summary</TabsTrigger>
+          <TabsTrigger value="income"><PieChartIcon className="w-4 h-4 mr-2" /> Income Breakdown</TabsTrigger>
+          <TabsTrigger value="expense"><PieChartIcon className="w-4 h-4 mr-2" /> Expense Breakdown</TabsTrigger>
+        </TabsList>
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
-            <CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5" />Transaction Ledger</CardTitle>
-            <div className="flex gap-2 flex-wrap">
-              <div className="relative"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search transactions..." className="pl-8 w-48" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></div>
-              <Select value={typeFilter} onValueChange={v => { setTypeFilter(v); setPage(1); }}>
-                <SelectTrigger className="w-32"><SelectValue placeholder="Type" /></SelectTrigger>
-                <SelectContent><SelectItem value="all">All Types</SelectItem><SelectItem value="Income">Income</SelectItem><SelectItem value="Expense">Expense</SelectItem></SelectContent>
-              </Select>
-              <Select value={categoryFilter} onValueChange={v => { setCategoryFilter(v); setPage(1); }}>
-                <SelectTrigger className="w-40"><SelectValue placeholder="Category" /></SelectTrigger>
-                <SelectContent><SelectItem value="all">All Categories</SelectItem>{categories.map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
-              </Select>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>TX ID</TableHead><TableHead>Type</TableHead><TableHead>Category</TableHead>
-                <TableHead>Description</TableHead><TableHead>Amount</TableHead><TableHead>Method</TableHead>
-                <TableHead>Date</TableHead><TableHead>Staff</TableHead><TableHead>Receipt</TableHead><TableHead className="text-right">Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {loading ? (
-                <TableRow><TableCell colSpan={10} className="text-center py-8">Loading...</TableCell></TableRow>
-              ) : paginated.length === 0
-                ? <TableRow><TableCell colSpan={10} className="text-center text-muted-foreground py-8">No transactions found.</TableCell></TableRow>
-                : paginated.map(r => (
-                  <TableRow key={r.id}>
-                    <TableCell className="font-mono text-xs">{r.id.substring(0,8)}</TableCell>
-                    <TableCell><Badge variant={typeVariant[r.transaction_type]}>{r.transaction_type}</Badge></TableCell>
-                    <TableCell className="text-sm">{r.category}</TableCell>
-                    <TableCell className="text-sm max-w-[200px] truncate">{r.description}</TableCell>
-                    <TableCell className={`font-semibold ${r.transaction_type === "Income" ? "text-green-700" : "text-red-600"}`}>
-                      {r.transaction_type === "Income" ? "+" : "-"}₱{Number(r.amount).toLocaleString()}
-                    </TableCell>
-                    <TableCell className="text-sm">{r.payment_method}</TableCell>
-                    <TableCell>{new Date(r.transaction_date).toLocaleDateString()}</TableCell>
-                    <TableCell className="text-sm">{r.notes?.substring(0,20) || '-'}</TableCell>
-                    <TableCell><Badge variant={r.receipt_status === "Issued" ? "default" : r.receipt_status === "Pending" ? "secondary" : "outline"} className="text-xs">{r.receipt_status}</Badge></TableCell>
-                    <TableCell className="text-right">
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" className="h-8 w-8 p-0">
-                            <MoreHorizontal className="h-4 w-4" />
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => openEdit(r)}><Edit className="mr-2 h-4 w-4"/> Edit</DropdownMenuItem>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuItem onClick={() => handleDelete(r.id)} className="text-destructive"><Trash2 className="mr-2 h-4 w-4"/> Delete</DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                    </TableCell>
+        <TabsContent value="ledger">
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
+                <CardTitle className="flex items-center gap-2"><Wallet className="h-5 w-5" />Detailed Transactions</CardTitle>
+                <div className="flex flex-col sm:flex-row w-full sm:w-auto gap-2">
+                  <div className="relative flex-1 sm:flex-initial w-full"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search..." className="pl-8 w-full sm:w-48" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></div>
+                  <Select value={typeFilter} onValueChange={v => { setTypeFilter(v); setPage(1); }}>
+                    <SelectTrigger className="w-full sm:w-32"><SelectValue placeholder="Type" /></SelectTrigger>
+                    <SelectContent><SelectItem value="all">All Types</SelectItem><SelectItem value="Income">Income</SelectItem><SelectItem value="Expense">Expense</SelectItem></SelectContent>
+                  </Select>
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Date</TableHead>
+                    <TableHead>Particulars</TableHead>
+                    <TableHead>Income Category</TableHead>
+                    <TableHead className="text-right">Inc Amount</TableHead>
+                    <TableHead>Expense Category</TableHead>
+                    <TableHead className="text-right">Exp Amount</TableHead>
+                    <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
-                ))
-              }
-            </TableBody>
-          </Table>
-          <div className="flex items-center justify-between mt-4">
-            <p className="text-sm text-muted-foreground">Showing {paginated.length} of {filtered.length} transactions</p>
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
-              <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
-            </div>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow><TableCell colSpan={7} className="text-center py-8">Loading...</TableCell></TableRow>
+                  ) : paginated.length === 0
+                    ? <TableRow><TableCell colSpan={7} className="text-center text-muted-foreground py-8">No transactions found.</TableCell></TableRow>
+                    : paginated.map(r => (
+                      <TableRow key={r.id}>
+                        <TableCell className="whitespace-nowrap">{new Date(r.transaction_date).toLocaleDateString()}</TableCell>
+                        <TableCell>
+                          <div className="font-medium text-sm">{r.description}</div>
+                          {r.transaction_type === "Income" && r.quantity ? <div className="text-xs text-muted-foreground">{r.quantity} units @ ₱{r.unit_price}</div> : null}
+                          {r.transaction_type === "Expense" && r.supplier ? <div className="text-xs text-muted-foreground">Supplier: {r.supplier}</div> : null}
+                        </TableCell>
+                        <TableCell>{r.transaction_type === "Income" ? <Badge variant="outline">{r.category}</Badge> : "-"}</TableCell>
+                        <TableCell className="text-right font-semibold text-green-600">{r.transaction_type === "Income" ? `₱${Number(r.amount).toLocaleString()}` : "-"}</TableCell>
+                        <TableCell>{r.transaction_type === "Expense" ? <Badge variant="secondary">{r.category}</Badge> : "-"}</TableCell>
+                        <TableCell className="text-right font-semibold text-red-600">{r.transaction_type === "Expense" ? `₱${Number(r.amount).toLocaleString()}` : "-"}</TableCell>
+                        <TableCell className="text-right">
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" className="h-8 w-8 p-0"><MoreHorizontal className="h-4 w-4" /></Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem onClick={() => openEdit(r)}><Edit className="mr-2 h-4 w-4"/> Edit</DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => handleDelete(r.id)} className="text-destructive"><Trash2 className="mr-2 h-4 w-4"/> Delete</DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  }
+                </TableBody>
+              </Table>
+              <div className="flex items-center justify-between mt-4">
+                <p className="text-sm text-muted-foreground">Showing {paginated.length} of {filtered.length} transactions</p>
+                <div className="flex gap-2">
+                  <Button variant="outline" size="sm" disabled={page === 1} onClick={() => setPage(p => p - 1)}>Previous</Button>
+                  <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => setPage(p => p + 1)}>Next</Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="summary">
+          <div className="grid md:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader><CardTitle>Monthly Summary</CardTitle><CardDescription>Aggregated totals per month</CardDescription></CardHeader>
+              <CardContent>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Month</TableHead>
+                      <TableHead className="text-right text-green-600">Sum of Inc</TableHead>
+                      <TableHead className="text-right text-red-600">Sum of Exp</TableHead>
+                      <TableHead className="text-right">Profit/Loss</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {monthlyFlow.length === 0 && <TableRow><TableCell colSpan={4} className="text-center py-4">No data available</TableCell></TableRow>}
+                    {monthlyFlow.map(m => (
+                      <TableRow key={m.month}>
+                        <TableCell className="font-medium">{m.month}</TableCell>
+                        <TableCell className="text-right text-green-600 font-medium">₱{m.income.toLocaleString()}</TableCell>
+                        <TableCell className="text-right text-red-600 font-medium">₱{m.expense.toLocaleString()}</TableCell>
+                        <TableCell className={`text-right font-bold ${m.net >= 0 ? 'text-blue-600' : 'text-orange-600'}`}>₱{m.net.toLocaleString()}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Monthly Cash Flow</CardTitle><CardDescription>Visual comparison</CardDescription></CardHeader>
+              <CardContent className="h-[300px]">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={monthlyFlow}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                    <XAxis dataKey="month" fontSize={12} tickLine={false} axisLine={false} />
+                    <YAxis fontSize={12} tickLine={false} axisLine={false} tickFormatter={v => `₱${(v/1000).toFixed(0)}k`} />
+                    <Tooltip formatter={(v: any) => `₱${v.toLocaleString()}`} />
+                    <Legend />
+                    <Bar dataKey="income" name="Income" fill="#22c55e" radius={[4,4,0,0]} />
+                    <Bar dataKey="expense" name="Expense" fill="#ef4444" radius={[4,4,0,0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </CardContent>
+            </Card>
           </div>
-        </CardContent>
-      </Card>
+        </TabsContent>
+
+        <TabsContent value="income">
+          <div className="grid md:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader><CardTitle>Income Breakdown</CardTitle><CardDescription>Grouped by category and date</CardDescription></CardHeader>
+              <CardContent>
+                <div className="max-h-[400px] overflow-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Income Category</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Sum of Amount</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {incomeBreakdownTable.length === 0 && <TableRow><TableCell colSpan={3} className="text-center py-4">No income data available</TableCell></TableRow>}
+                      {incomeBreakdownTable.map((row: any, i) => (
+                        <TableRow key={i}>
+                          <TableCell><Badge variant="outline">{row.category}</Badge></TableCell>
+                          <TableCell>{row.date}</TableCell>
+                          <TableCell className="text-right font-medium text-green-600">₱{row.amount.toLocaleString()}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Income Distribution</CardTitle><CardDescription>Total income by category</CardDescription></CardHeader>
+              <CardContent className="h-[300px] flex items-center justify-center">
+                {incomePieData.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={incomePieData} dataKey="value" cx="50%" cy="50%" outerRadius={100} paddingAngle={3} label={(entry) => entry.name}>
+                        {incomePieData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+                      </Pie>
+                      <Tooltip formatter={(v: any) => `₱${v.toLocaleString()}`} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="text-muted-foreground">No data for chart</div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="expense">
+          <div className="grid md:grid-cols-2 gap-4">
+            <Card>
+              <CardHeader><CardTitle>Expense Breakdown</CardTitle><CardDescription>Grouped by category and date</CardDescription></CardHeader>
+              <CardContent>
+                <div className="max-h-[400px] overflow-auto">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Expense Category</TableHead>
+                        <TableHead>Date</TableHead>
+                        <TableHead className="text-right">Sum of Amount</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {expenseBreakdownTable.length === 0 && <TableRow><TableCell colSpan={3} className="text-center py-4">No expense data available</TableCell></TableRow>}
+                      {expenseBreakdownTable.map((row: any, i) => (
+                        <TableRow key={i}>
+                          <TableCell><Badge variant="secondary">{row.category}</Badge></TableCell>
+                          <TableCell>{row.date}</TableCell>
+                          <TableCell className="text-right font-medium text-red-600">₱{row.amount.toLocaleString()}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Expense Distribution</CardTitle><CardDescription>Total expenses by category</CardDescription></CardHeader>
+              <CardContent className="h-[300px] flex items-center justify-center">
+                {expensePieData.length > 0 ? (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={expensePieData} dataKey="value" cx="50%" cy="50%" outerRadius={100} paddingAngle={3} label={(entry) => entry.name}>
+                        {expensePieData.map((entry, i) => <Cell key={i} fill={entry.color} />)}
+                      </Pie>
+                      <Tooltip formatter={(v: any) => `₱${v.toLocaleString()}`} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                ) : (
+                  <div className="text-muted-foreground">No data for chart</div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
+      </Tabs>
 
       <Dialog open={isAddOpen || isEditOpen} onOpenChange={(open) => {
         if (!open) { setIsAddOpen(false); setIsEditOpen(false); }
@@ -273,37 +433,110 @@ export default function IncomeExpenditure() {
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{isEditOpen ? 'Edit Transaction' : 'Add Transaction'}</DialogTitle></DialogHeader>
           <div className="grid grid-cols-2 gap-4 py-2">
-            {([ 
-              ["transaction_type","Transaction Type", "text"], 
-              ["category","Category", "text"], 
-              ["description","Description", "text"], 
-              ["amount","Amount (₱)", "number"], 
-              ["payment_method","Payment Method", "text"], 
-              ["transaction_date","Transaction Date", "date"], 
-              ["receipt_status","Receipt Status", "text"], 
-              ["notes","Notes", "text"] 
-            ] as [string,string,string][]).map(([key, label, type]) => (
-              <div key={key} className={["description","notes"].includes(key) ? "col-span-2" : ""}>
-                <Label className="text-xs font-medium">{label}</Label>
-                {key === "transaction_type" ? (
-                  <Select value={(form as any)[key]} onValueChange={v => setForm(f => ({ ...f, [key]: v }))}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="Income">Income</SelectItem><SelectItem value="Expense">Expense</SelectItem></SelectContent>
-                  </Select>
-                ) : key === "receipt_status" ? (
-                  <Select value={(form as any)[key]} onValueChange={v => setForm(f => ({ ...f, [key]: v }))}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="Issued">Issued</SelectItem>
-                      <SelectItem value="Pending">Pending</SelectItem>
-                      <SelectItem value="Not Required">Not Required</SelectItem>
-                    </SelectContent>
-                  </Select>
-                ) : (
-                  <Input type={type} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: type === 'number' ? Number(e.target.value) : e.target.value }))} />
-                )}
-              </div>
-            ))}
+            <div className="col-span-2">
+              <Label className="text-xs font-medium">Transaction Type</Label>
+              <Select value={form.transaction_type} onValueChange={v => setForm((f: any) => ({ ...f, transaction_type: v, category: v === "Income" ? "Pig Sales" : "Feeds" }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="Income">Income</SelectItem><SelectItem value="Expense">Expense</SelectItem></SelectContent>
+              </Select>
+            </div>
+            
+            <div className="col-span-2">
+              <Label className="text-xs font-medium">Category</Label>
+              <Select value={form.category} onValueChange={v => setForm((f: any) => ({ ...f, category: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {form.transaction_type === "Income" ? (
+                    <>
+                      <SelectItem value="Pig Sales">Pig Sales</SelectItem>
+                      <SelectItem value="Breeding Services">Breeding Services</SelectItem>
+                      <SelectItem value="Artificial Insemination">Artificial Insemination</SelectItem>
+                      <SelectItem value="Meat Sales">Meat Sales</SelectItem>
+                      <SelectItem value="Manure Sales">Manure Sales</SelectItem>
+                      <SelectItem value="Other Farm Revenue">Other Farm Revenue</SelectItem>
+                    </>
+                  ) : (
+                    <>
+                      <SelectGroup>
+                        <SelectLabel>Fixed Expenses</SelectLabel>
+                        {["Building Depreciation", "Equipment Depreciation", "Salaries", "Farm Rent", "Insurance"].map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                      </SelectGroup>
+                      <SelectGroup>
+                        <SelectLabel>Variable Expenses</SelectLabel>
+                        {["Feeds", "Medicines", "Vaccines", "Veterinary Services", "Utilities", "Transportation", "Labor", "Breeding Costs", "Maintenance"].map(c => <SelectItem key={c} value={c}>{c}</SelectItem>)}
+                      </SelectGroup>
+                    </>
+                  )}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="col-span-2">
+              <Label className="text-xs font-medium">Description (Particulars)</Label>
+              <Input value={form.description} onChange={e => setForm((f: any) => ({ ...f, description: e.target.value }))} />
+            </div>
+
+            {form.transaction_type === "Income" && (
+              <>
+                <div>
+                  <Label className="text-xs font-medium">Quantity</Label>
+                  <Input type="number" value={form.quantity} onChange={e => {
+                    const q = e.target.value === "" ? "" : Number(e.target.value);
+                    setForm((f: any) => ({ ...f, quantity: q, amount: (q === "" || f.unit_price === "") ? "" : Number(q) * Number(f.unit_price) }));
+                  }} />
+                </div>
+                <div>
+                  <Label className="text-xs font-medium">Unit Price (₱)</Label>
+                  <Input type="number" value={form.unit_price} onChange={e => {
+                    const p = e.target.value === "" ? "" : Number(e.target.value);
+                    setForm((f: any) => ({ ...f, unit_price: p, amount: (f.quantity === "" || p === "") ? "" : Number(f.quantity) * Number(p) }));
+                  }} />
+                </div>
+              </>
+            )}
+
+            {form.transaction_type === "Expense" && (
+              <>
+                <div>
+                  <Label className="text-xs font-medium">Supplier</Label>
+                  <Input value={form.supplier} onChange={e => setForm((f: any) => ({ ...f, supplier: e.target.value }))} />
+                </div>
+                <div>
+                  <Label className="text-xs font-medium">Receipt Number</Label>
+                  <Input value={form.receipt_number} onChange={e => setForm((f: any) => ({ ...f, receipt_number: e.target.value }))} />
+                </div>
+              </>
+            )}
+
+            <div>
+              <Label className="text-xs font-medium">Total Amount (₱)</Label>
+              <Input type="number" value={form.amount} onChange={e => setForm((f: any) => ({ ...f, amount: e.target.value === "" ? "" : Number(e.target.value) }))} />
+            </div>
+            <div>
+              <Label className="text-xs font-medium">Payment Method</Label>
+              <Input value={form.payment_method} onChange={e => setForm((f: any) => ({ ...f, payment_method: e.target.value }))} />
+            </div>
+
+            <div>
+              <Label className="text-xs font-medium">Transaction Date</Label>
+              <Input type="date" value={form.transaction_date} onChange={e => setForm((f: any) => ({ ...f, transaction_date: e.target.value }))} />
+            </div>
+            <div>
+              <Label className="text-xs font-medium">Receipt Status</Label>
+              <Select value={form.receipt_status} onValueChange={v => setForm((f: any) => ({ ...f, receipt_status: v }))}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="Issued">Issued</SelectItem>
+                  <SelectItem value="Pending">Pending</SelectItem>
+                  <SelectItem value="Not Required">Not Required</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="col-span-2">
+              <Label className="text-xs font-medium">Remarks / Notes</Label>
+              <Input value={form.notes} onChange={e => setForm((f: any) => ({ ...f, notes: e.target.value }))} />
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => { setIsAddOpen(false); setIsEditOpen(false); }}>Cancel</Button>

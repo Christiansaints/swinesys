@@ -16,8 +16,30 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import api from '../services/api';
+import api, { submitFarmEntry } from '../services/api';
 import { toast } from 'sonner';
+import { staffPrimaryBtn, staffDialogFooter } from '@/lib/staffMobile';
+import { useBreedingConfig } from '@/hooks/useBreedingConfig';
+import { useFarmDataRefresh } from '@/hooks/useFarmDataRefresh';
+import { addBreedingDays } from '@/lib/breedingConfig';
+
+const formatDate = (dateStr: string) => {
+  if (!dateStr) return "-";
+  const d = new Date(dateStr);
+  const day = d.getDate().toString().padStart(2, "0");
+  const month = (d.getMonth() + 1).toString().padStart(2, "0");
+  const year = d.getFullYear();
+  return `${day}/${month}/${year}`;
+};
+
+const formatAge = (days: number) => {
+  if (days <= 0) return "0 yrs, 0 Month(s), 0 Day(s)";
+  const years = Math.floor(days / 365);
+  const remainingDaysAfterYears = days % 365;
+  const months = Math.floor(remainingDaysAfterYears / 30);
+  const remainingDays = remainingDaysAfterYears % 30;
+  return `${years} yrs, ${months} Month(s), ${remainingDays} Day(s)`;
+};
 
 const ITEMS_PER_PAGE = 8;
 
@@ -32,8 +54,70 @@ export default function WeaningRecords() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [currentRecord, setCurrentRecord] = useState<any>(null);
+  const [saving, setSaving] = useState(false);
 
-  const [form, setForm] = useState({ sow_id: "", batch_number: "", weaning_date: "", piglets_weaned: 0, average_weight: 0, mortality: 0, feed_consumption: 0, transfer_pen: "", remarks: "" });
+  // Breeding cycle standards — synced from backend Breeding Dates config
+  const breedingConfig = useBreedingConfig();
+  const maturityDays = breedingConfig.maturity;
+
+  const [farrowRecords, setFarrowRecords] = useState<any[]>([]);
+
+  const fetchFarrowOptions = () => {
+    void api.get('/farrow')
+      .then(res => setFarrowRecords(res.data))
+      .catch(console.error);
+  };
+  useEffect(fetchFarrowOptions, []);
+
+  const [form, setForm] = useState({
+    farrow_id: "",
+    sow_id: "",
+    batch_number: "",
+    date_born: "",
+    litter_id: "",
+    boar_id: "",
+    weaning_date: "",
+    piglets_weaned: "" as number | string,
+    average_weight: "" as number | string,
+    mortality: "" as number | string,
+    total_left: "" as number | string,
+    maturity_due_date: "",
+    current_age: "" as number | string,
+    feed_consumption: "" as number | string,
+    transfer_pen: "",
+    remarks: ""
+  });
+
+  // Synchronize Maturity Due Date and Current Age when date_born, weaning_date, or maturityDays changes
+  useEffect(() => {
+    const dborn = new Date(form.date_born);
+    if (Number.isFinite(dborn.getTime())) {
+      
+      // Maturity Due Date: birth date + maturity days
+      const matDate = addBreedingDays(dborn, maturityDays, 150);
+
+      // Current Age: today/weaning date - date_born in days
+      const refDate = form.weaning_date ? new Date(form.weaning_date) : new Date();
+      const diffTime = refDate.getTime() - dborn.getTime();
+      const diffDays = Number.isFinite(diffTime) ? Math.max(0, Math.floor(diffTime / (1000 * 60 * 60 * 24))) : 0;
+
+      setForm(prev => ({
+        ...prev,
+        maturity_due_date: matDate.toISOString().substring(0, 10),
+        current_age: diffDays
+      }));
+    }
+  }, [form.date_born, form.weaning_date, maturityDays]);
+
+  // Synchronize Total Left when piglets_weaned or mortality changes
+  useEffect(() => {
+    const weaned = Number(form.piglets_weaned) || 0;
+    const mort = Number(form.mortality) || 0;
+    setForm(prev => ({
+      ...prev,
+      total_left: Math.max(0, weaned - mort)
+    }));
+  }, [form.piglets_weaned, form.mortality]);
 
   const fetchData = () => {
     setLoading(true);
@@ -46,22 +130,46 @@ export default function WeaningRecords() {
   useEffect(() => {
     fetchData();
   }, []);
+  useFarmDataRefresh(() => { fetchData(); fetchFarrowOptions(); });
 
   const handleSave = async () => {
+    if (saving) return;
+    if (!isEditOpen && !form.farrow_id) {
+      toast.error('Select the farrowing record for this batch.');
+      return;
+    }
+    setSaving(true);
     try {
+      const payload = {
+        ...form,
+        farrow_id: form.farrow_id || undefined,
+        piglets_weaned: form.piglets_weaned === "" ? 0 : Number(form.piglets_weaned),
+        average_weight: form.average_weight === "" ? 0 : Number(form.average_weight),
+        mortality: form.mortality === "" ? 0 : Number(form.mortality),
+        total_left: form.total_left === "" ? 0 : Number(form.total_left),
+        current_age: form.current_age === "" ? 0 : Number(form.current_age),
+        feed_consumption: form.feed_consumption === "" ? null : Number(form.feed_consumption),
+        weaning_date: form.weaning_date === "" ? new Date().toISOString() : form.weaning_date,
+        date_born: form.date_born === "" ? null : form.date_born,
+        maturity_due_date: form.maturity_due_date === "" ? null : form.maturity_due_date,
+      };
       if (isEditOpen) {
-        await api.put(`/weaning/${currentRecord.id}`, form);
+        await api.put(`/weaning/${currentRecord.id}`, payload);
       } else {
-        await api.post('/weaning', form);
+        if (!await submitFarmEntry('/weaning', payload)) {
+          setIsAddOpen(false);
+          return;
+        }
       }
       setIsAddOpen(false);
       setIsEditOpen(false);
       fetchData();
-  toast.success(isEditOpen ? 'Record updated!' : 'Record added!');
-    
+      toast.success(isEditOpen ? 'Record updated!' : 'Record added!');
     } catch (err) {
       console.error(err);
       toast.error('Failed to save record.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -70,8 +178,7 @@ export default function WeaningRecords() {
     try {
       await api.delete(`/weaning/${id}`);
       fetchData();
-  toast.success('Record deleted.');
-    
+      toast.success('Record deleted.');
     } catch (err) {
       console.error(err);
       toast.error('Failed to delete record.');
@@ -79,28 +186,52 @@ export default function WeaningRecords() {
   };
 
   const openAdd = () => {
-    setForm({ sow_id: "", batch_number: "", weaning_date: "", piglets_weaned: 0, average_weight: 0, mortality: 0, feed_consumption: 0, transfer_pen: "PEN-W1", remarks: "" });
+    setForm({
+      farrow_id: "",
+      sow_id: "",
+      batch_number: "",
+      date_born: "",
+      litter_id: "",
+      boar_id: "",
+      weaning_date: "",
+      piglets_weaned: "",
+      average_weight: "",
+      mortality: "",
+      total_left: "",
+      maturity_due_date: "",
+      current_age: "",
+      feed_consumption: "",
+      transfer_pen: "PEN-W1",
+      remarks: ""
+    });
     setIsAddOpen(true);
   };
 
   const openEdit = (rec: any) => {
     setCurrentRecord(rec);
     setForm({
-      sow_id: rec.sow_id || "", 
-      batch_number: rec.batch_number || "", 
+      farrow_id: rec.farrow_id || "",
+      sow_id: rec.sow_id || "",
+      batch_number: rec.batch_number || "",
+      date_born: rec.date_born ? rec.date_born.substring(0, 10) : "",
+      litter_id: rec.litter_id || "",
+      boar_id: rec.boar_id || "",
       weaning_date: rec.weaning_date ? rec.weaning_date.substring(0, 10) : "",
-      piglets_weaned: rec.piglets_weaned || 0, 
-      average_weight: rec.average_weight || 0, 
-      mortality: rec.mortality || 0, 
-      feed_consumption: rec.feed_consumption || 0, 
-      transfer_pen: rec.transfer_pen || "", 
+      piglets_weaned: rec.piglets_weaned || 0,
+      average_weight: rec.average_weight || 0,
+      mortality: rec.mortality || 0,
+      total_left: rec.total_left || 0,
+      maturity_due_date: rec.maturity_due_date ? rec.maturity_due_date.substring(0, 10) : "",
+      current_age: rec.current_age || 0,
+      feed_consumption: rec.feed_consumption ?? "",
+      transfer_pen: rec.transfer_pen || "",
       remarks: rec.remarks || ""
     });
     setIsEditOpen(true);
   };
 
   const filtered = records.filter(r =>
-    (r.sow_id?.toLowerCase().includes(search.toLowerCase()) || r.batch_number?.toLowerCase().includes(search.toLowerCase())) &&
+    (r.sow_id?.toLowerCase().includes(search.toLowerCase()) || r.batch_number?.toLowerCase().includes(search.toLowerCase()) || r.litter_id?.toLowerCase().includes(search.toLowerCase())) &&
     (penFilter === "all" || r.transfer_pen === penFilter)
   );
   const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE) || 1;
@@ -113,7 +244,7 @@ export default function WeaningRecords() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Weaning Records</h1>
           <p className="text-muted-foreground">Track piglet weaning batches and post-weaning performance</p>
@@ -135,8 +266,8 @@ export default function WeaningRecords() {
         <CardHeader>
           <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
             <CardTitle className="flex items-center gap-2"><Baby className="h-5 w-5" />Weaning Batches</CardTitle>
-            <div className="flex gap-2 flex-wrap">
-              <div className="relative"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search sow or batch..." className="pl-8 w-48" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></div>
+            <div className="flex flex-col sm:flex-row w-full sm:w-auto gap-2">
+              <div className="relative flex-1 sm:flex-initial w-full"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input placeholder="Search sow, batch or litter..." className="pl-8 w-full sm:w-48" value={search} onChange={e => { setSearch(e.target.value); setPage(1); }} /></div>
               <Select value={penFilter} onValueChange={v => { setPenFilter(v); setPage(1); }}>
                 <SelectTrigger className="w-36"><SelectValue placeholder="Transfer Pen" /></SelectTrigger>
                 <SelectContent><SelectItem value="all">All Pens</SelectItem><SelectItem value="PEN-W1">PEN-W1</SelectItem><SelectItem value="PEN-W2">PEN-W2</SelectItem><SelectItem value="PEN-W3">PEN-W3</SelectItem></SelectContent>
@@ -148,30 +279,44 @@ export default function WeaningRecords() {
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Weaning ID</TableHead><TableHead>Sow ID</TableHead><TableHead>Batch</TableHead>
-                <TableHead>Weaning Date</TableHead><TableHead>Weaned</TableHead><TableHead>Avg Weight</TableHead>
-                <TableHead>Mortality</TableHead><TableHead>Feed (kg)</TableHead><TableHead>Transfer Pen</TableHead>
-                <TableHead>Remarks</TableHead>
+                <TableHead>Date Born</TableHead>
+                <TableHead>Date Weaned</TableHead>
+                <TableHead>Litter ID</TableHead>
+                <TableHead>Boar ID</TableHead>
+                <TableHead>Sow ID</TableHead>
+                <TableHead>No. Weaned</TableHead>
+                <TableHead>Avg Weight</TableHead>
+                <TableHead>Mortality</TableHead>
+                <TableHead>Total Left</TableHead>
+                <TableHead>Maturity Due Date</TableHead>
+                <TableHead>Current Age</TableHead>
                 <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading ? (
-                <TableRow><TableCell colSpan={11} className="text-center py-8">Loading...</TableCell></TableRow>
+                <TableRow><TableCell colSpan={12} className="text-center py-8">Loading...</TableCell></TableRow>
               ) : paginated.length === 0 ? (
-                <TableRow><TableCell colSpan={11} className="text-center text-muted-foreground py-8">No records found.</TableCell></TableRow>
+                <TableRow><TableCell colSpan={12} className="text-center text-muted-foreground py-8">No records found.</TableCell></TableRow>
               ) : paginated.map(r => (
                 <TableRow key={r.id}>
-                  <TableCell className="font-mono text-xs font-medium">{r.id.substring(0,8)}</TableCell>
-                  <TableCell><Badge variant="outline">{r.sow_id}</Badge></TableCell>
-                  <TableCell>{r.batch_number}</TableCell>
-                  <TableCell>{new Date(r.weaning_date).toLocaleDateString()}</TableCell>
+                  <TableCell>{r.date_born ? formatDate(r.date_born) : "-"}</TableCell>
+                  <TableCell>{r.weaning_date ? formatDate(r.weaning_date) : "-"}</TableCell>
+                  <TableCell className="font-semibold text-xs font-mono">{r.litter_id || "-"}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.boar_id || "-"}</TableCell>
+                  <TableCell><Badge variant="outline">{r.sow?.pig_id ?? r.sow_id}</Badge></TableCell>
                   <TableCell><span className="font-semibold text-green-700">{r.piglets_weaned}</span></TableCell>
                   <TableCell>{r.average_weight} kg</TableCell>
-                  <TableCell><Badge variant={r.mortality === 0 ? "default" : r.mortality <= 1 ? "secondary" : "destructive"}>{r.mortality}</Badge></TableCell>
-                  <TableCell>{r.feed_consumption || 0}</TableCell>
-                  <TableCell><Badge variant="outline">{r.transfer_pen}</Badge></TableCell>
-                  <TableCell className="max-w-[180px] truncate text-muted-foreground text-xs">{r.remarks}</TableCell>
+                  <TableCell>
+                    {r.mortality > 0 ? (
+                      <Badge variant="destructive">{r.mortality}</Badge>
+                    ) : (
+                      <span>0</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="font-bold text-green-700">{r.total_left}</TableCell>
+                  <TableCell>{r.maturity_due_date ? formatDate(r.maturity_due_date) : "-"}</TableCell>
+                  <TableCell>{formatAge(r.current_age)}</TableCell>
                   <TableCell className="text-right">
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -203,29 +348,117 @@ export default function WeaningRecords() {
       <Dialog open={isAddOpen || isEditOpen} onOpenChange={(open) => {
         if (!open) { setIsAddOpen(false); setIsEditOpen(false); }
       }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="w-full sm:max-w-[620px]">
           <DialogHeader><DialogTitle>{isEditOpen ? 'Edit Weaning Record' : 'Add Weaning Record'}</DialogTitle></DialogHeader>
-          <div className="grid grid-cols-2 gap-4 py-2">
-            {[
-              ["sow_id","Sow ID","SOW-XXX", "text"],
-              ["batch_number","Batch Number","BATCH-XXX", "text"],
-              ["weaning_date","Weaning Date","", "date"],
-              ["piglets_weaned","Piglets Weaned","0", "number"],
-              ["average_weight","Avg Weight (kg)","0.0", "number"],
-              ["mortality","Mortality","0", "number"],
-              ["feed_consumption","Feed Consumed (kg)","0.0", "number"],
-              ["transfer_pen","Transfer Pen","PEN-W1", "text"],
-              ["remarks","Remarks","", "text"]
-            ].map(([key, label, placeholder, type]) => (
-              <div key={key} className={key === "remarks" ? "col-span-2" : ""}>
-                <Label className="text-xs font-medium">{label}</Label>
-                <Input type={type} placeholder={placeholder} value={(form as any)[key]} onChange={e => setForm(f => ({ ...f, [key]: type === 'number' ? Number(e.target.value) : e.target.value }))} />
-              </div>
-            ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-2">
+            <div className="space-y-2">
+  <Label className="text-xs font-medium">Farrowing Record</Label>
+  {isEditOpen && !form.farrow_id ? (
+    <Input value={currentRecord?.sow?.pig_id ?? form.sow_id} readOnly />
+  ) : (
+  <Select
+    value={form.farrow_id}
+    disabled={isEditOpen}
+onValueChange={val => {
+  const farrowRec = farrowRecords.find(fr => fr.id === val);
+  if (!farrowRec) return;
+  const linked = records.find(record => record.farrow_id === val);
+  if (linked) {
+    setIsAddOpen(false);
+    openEdit(linked);
+    return;
+  }
+  setForm(f => ({
+    ...f,
+    farrow_id: farrowRec.id,
+    sow_id: farrowRec.sow_id,
+    boar_id: farrowRec.boar_id ?? '',
+    litter_id: farrowRec.litter_id ?? '',
+    batch_number: `BATCH-${farrowRec.litter_id || farrowRec.id.slice(0, 8)}`,
+    date_born: farrowRec.farrow_date?.slice(0, 10) ?? '',
+    weaning_date: farrowRec.weaning_due_date?.slice(0, 10) ?? '',
+    piglets_weaned: farrowRec.born_alive ?? 0,
+    mortality: 0,
+    total_left: farrowRec.born_alive ?? 0,
+  }));
+}}
+  >
+    <SelectTrigger className="min-h-11">
+      <SelectValue placeholder="Select a farrowing record" />
+    </SelectTrigger>
+    <SelectContent>
+      {farrowRecords
+        .filter(r => r.total_born > 0 || r.id === form.farrow_id)
+        .map(r => (
+          <SelectItem key={r.id} value={r.id}>
+            {r.sow?.pig_id ?? r.sow_id} · {r.litter_id || formatDate(r.farrow_date)}
+          </SelectItem>
+        ))}
+    </SelectContent>
+  </Select>
+  )}
+</div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Batch Number</Label>
+              <Input placeholder="BATCH-XXX" value={form.batch_number} readOnly={Boolean(currentRecord?.batch_number && isEditOpen)}
+                onChange={e => setForm(f => ({ ...f, batch_number: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Litter ID</Label>
+              <Input placeholder="L-XXX" value={form.litter_id} readOnly={Boolean(form.farrow_id)} onChange={e => setForm(f => ({ ...f, litter_id: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Boar ID</Label>
+              <Input placeholder="BOAR-XXX" value={form.boar_id} readOnly={Boolean(form.farrow_id)} onChange={e => setForm(f => ({ ...f, boar_id: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Date Born</Label>
+              <Input type="date" value={form.date_born} readOnly={Boolean(form.farrow_id)} onChange={e => setForm(f => ({ ...f, date_born: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Date Weaned</Label>
+              <Input type="date" value={form.weaning_date} onChange={e => setForm(f => ({ ...f, weaning_date: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Piglets Weaned (No. Weaned)</Label>
+              <Input type="number" placeholder="0" value={form.piglets_weaned} onChange={e => setForm(f => ({ ...f, piglets_weaned: e.target.value === "" ? "" : Number(e.target.value) }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Avg Weight (kg)</Label>
+              <Input type="number" placeholder="0.0" value={form.average_weight} onChange={e => setForm(f => ({ ...f, average_weight: e.target.value === "" ? "" : Number(e.target.value) }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Mortality</Label>
+              <Input type="number" placeholder="0" value={form.mortality} onChange={e => setForm(f => ({ ...f, mortality: e.target.value === "" ? "" : Number(e.target.value) }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Total Left</Label>
+              <Input type="number" value={form.total_left} readOnly className="bg-muted text-muted-foreground" />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Maturity Due Date</Label>
+              <Input type="date" value={form.maturity_due_date} onChange={e => setForm(f => ({ ...f, maturity_due_date: e.target.value }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Current Age (days)</Label>
+              <Input type="number" value={form.current_age} readOnly className="bg-muted text-muted-foreground" />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Feed Consumed (kg)</Label>
+              <Input type="number" placeholder="0.0" value={form.feed_consumption} onChange={e => setForm(f => ({ ...f, feed_consumption: e.target.value === "" ? "" : Number(e.target.value) }))} />
+            </div>
+            <div className="space-y-2">
+              <Label className="text-xs font-medium">Transfer Pen</Label>
+              <Input placeholder="PEN-W1" value={form.transfer_pen} onChange={e => setForm(f => ({ ...f, transfer_pen: e.target.value }))} />
+            </div>
+            <div className="col-span-full space-y-2">
+              <Label className="text-xs font-medium">Remarks</Label>
+              <Input placeholder="Remarks" value={form.remarks} onChange={e => setForm(f => ({ ...f, remarks: e.target.value }))} />
+            </div>
           </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { setIsAddOpen(false); setIsEditOpen(false); }}>Cancel</Button>
-            <Button onClick={handleSave}>Save Record</Button>
+          <DialogFooter className={staffDialogFooter}>
+            <Button variant="outline" className={staffPrimaryBtn} onClick={() => { setIsAddOpen(false); setIsEditOpen(false); }}>Cancel</Button>
+            <Button className={staffPrimaryBtn} onClick={handleSave} disabled={saving}>{saving ? 'Saving...' : 'Save Record'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

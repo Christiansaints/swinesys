@@ -1,55 +1,57 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import api from '../services/api';
-
-interface User {
-  id: string;
-  full_name: string;
-  email: string;
-  role: string;
-}
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { toast } from 'sonner';
+import { authErrorMessage, authRetryAfter, onSessionEnded, restoreSession, signIn, signOut, type AuthUser } from '../services/api';
 
 interface AuthContextType {
-  user: User | null;
+  user: AuthUser | null;
   loading: boolean;
-  login: (token: string, userData: User) => void;
-  logout: () => void;
+  login: (username: string, password: string) => Promise<AuthUser>;
+  logout: () => Promise<void>;
 }
 
-const AuthContext = createContext<AuthContextType>({
-  user: null,
-  loading: true,
-  login: () => {},
-  logout: () => {}
-});
+const AuthContext = createContext<AuthContextType | null>(null);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const loginAttempt = useRef(0);
 
   useEffect(() => {
-    const token = localStorage.getItem('token');
-    if (token) {
-      api.get('/auth/me')
-        .then(res => {
-          setUser(res.data);
-        })
-        .catch(() => {
-          localStorage.removeItem('token');
-        })
-        .finally(() => setLoading(false));
-    } else {
-      setLoading(false);
+    let mounted = true;
+    const initialAttempt = loginAttempt.current;
+    try {
+      localStorage.removeItem('token');
+    } catch {
+      // Session restoration uses the refresh cookie when browser storage is restricted.
     }
+    const unsubscribe = onSessionEnded(() => setUser(null));
+    restoreSession()
+      .then(restored => { if (mounted && loginAttempt.current === initialAttempt) setUser(restored); })
+      .catch(error => {
+        if (mounted && authRetryAfter(error)) {
+          toast.error(authErrorMessage(error, 'Too many requests. Please try again shortly.'), { id: 'auth-rate-limit' });
+        }
+      })
+      .finally(() => { if (mounted) setLoading(false); });
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
   }, []);
 
-  const login = (token: string, userData: User) => {
-    localStorage.setItem('token', token);
+  const login = async (username: string, password: string) => {
+    loginAttempt.current++;
+    const userData = await signIn(username, password);
     setUser(userData);
+    return userData;
   };
 
-  const logout = () => {
-    localStorage.removeItem('token');
-    setUser(null);
+  const logout = async () => {
+    try {
+      await signOut();
+    } catch (error) {
+      toast.error(authErrorMessage(error, 'Could not sign out. Please try again.'));
+    }
   };
 
   return (
@@ -59,4 +61,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 };
 
-export const useAuth = () => useContext(AuthContext);
+export const useAuth = () => {
+  const context = useContext(AuthContext);
+  if (!context) throw new Error('useAuth must be used within AuthProvider');
+  return context;
+};

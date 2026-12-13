@@ -3,8 +3,12 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "dev": "npx tsx watch src/index.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "prisma:generate": "prisma generate",
+    "test:auth": "tsx --test tests/refreshSessions.test.ts",
+    "test:batch-health": "tsx --test tests/batchHealth.test.ts",
+    "test": "tsx --test --test-concurrency=1 tests/refreshSessions.test.ts tests/batchHealth.test.ts tests/system.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -22,6 +26,9 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/jsonwebtoken": "^9.0.10",
     "tsx": "^4.22.2"
   }
 }

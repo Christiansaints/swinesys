@@ -11,7 +11,7 @@ import {
   DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Settings as SettingsIcon, Bell, Shield, Building2, Users, Save, CheckCircle, Plus, Edit, Trash2, MoreHorizontal, UserCheck, UserX, KeyRound } from "lucide-react";
-import api from '../services/api';
+import api, { changePassword } from '../services/api';
 import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
 
@@ -28,6 +28,9 @@ export default function Settings() {
 
   const [activeSection, setActiveSection] = useState<Section>("farm");
   const [saved, setSaved] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwords, setPasswords] = useState({ current: '', next: '', confirm: '' });
   const [farmName, setFarmName] = useState("SwineSys Integrated Farm");
   const [farmLocation, setFarmLocation] = useState("Brgy. San Isidro, Nueva Ecija");
   const [farmOwner, setFarmOwner] = useState("Admin User");
@@ -142,9 +145,51 @@ export default function Settings() {
     setIsEditOpen(true);
   };
 
-  const handleSave = () => {
-    setSaved(true);
-    setTimeout(() => setSaved(false), 2500);
+  const handleSave = async () => {
+    if (savingSettings) return;
+    let payload: Record<string, string | number | boolean>;
+    if (activeSection === 'farm') {
+      const capacity = Number(farmCapacity);
+      if (!/^\d+$/.test(farmCapacity) || !Number.isSafeInteger(capacity) || capacity > 2_147_483_647) {
+        toast.error('Enter a valid whole-number pig capacity.');
+        return;
+      }
+      payload = { farmName, farmOwner, farmLocation, farmCapacity: capacity, currency, timezone };
+    } else if (activeSection === 'notifications') {
+      payload = { notifFarrow, notifVaccine, notifSales, notifHealth };
+    } else {
+      return;
+    }
+    setSaved(false);
+    setSavingSettings(true);
+    try {
+      await api.put('/settings', payload);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 2500);
+    } catch {
+      // The API client displays the error.
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handlePasswordChange = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (savingPassword) return;
+    if (passwords.next !== passwords.confirm) {
+      toast.error('The new passwords do not match.');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await changePassword(passwords.current, passwords.next);
+      setPasswords({ current: '', next: '', confirm: '' });
+      toast.success('Password changed. Sign in with your new password.');
+    } catch {
+      // The API client displays the error.
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   const navItems: { key: Section; label: string; icon: React.ElementType }[] = [
@@ -154,8 +199,33 @@ export default function Settings() {
     { key: "security", label: "Security", icon: Shield },
   ];
 
+  // Load settings from backend on component mount
+  useEffect(() => {
+    api.get('/settings')
+      .then(res => {
+        const data = res.data;
+        if (data) {
+          setFarmName(data.farmName ?? "SwineSys Integrated Farm");
+          setFarmOwner(data.farmOwner ?? "Admin User");
+          setFarmLocation(data.farmLocation ?? "");
+          setFarmCapacity(data.farmCapacity?.toString() ?? "1500");
+          setCurrency(data.currency ?? "PHP");
+          setTimezone(data.timezone ?? "Asia/Manila");
+          setNotifFarrow(data.notifFarrow ?? true);
+          setNotifVaccine(data.notifVaccine ?? true);
+          setNotifSales(data.notifSales ?? false);
+          setNotifHealth(data.notifHealth ?? true);
+        }
+      })
+      .catch(err => {
+        console.error('Failed to load settings', err);
+        toast.error('Failed to load system settings');
+      });
+  }, []);
+
+
   const renderStaffForm = (isEdit = false) => (
-    <div className="grid grid-cols-2 gap-4 py-2">
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 py-2">
       {([
         { key: "full_name", label: "Full Name", type: "text", span: 2 },
         { key: "email", label: "Email Address", type: "email", span: 1 },
@@ -163,7 +233,7 @@ export default function Settings() {
         { key: "phone_number", label: "Phone Number", type: "text", span: 1 },
         { key: "address", label: "Address", type: "text", span: 1 },
       ] as { key: string; label: string; type: string; span: number }[]).map(({ key, label, type, span }) => (
-        <div key={key} className={span === 2 ? "col-span-2" : ""}>
+        <div key={key} className={span === 2 ? "sm:col-span-2" : ""}>
           <Label className="text-xs font-medium">{label}</Label>
           <Input
             type={type}
@@ -200,21 +270,39 @@ export default function Settings() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
           <p className="text-muted-foreground">Manage farm configuration, staff, and system preferences</p>
         </div>
         {saved && (
-          <div className="flex items-center gap-2 text-green-600 bg-green-50 border border-green-200 px-4 py-2 rounded-lg text-sm font-medium">
-            <CheckCircle className="h-4 w-4" /> Settings saved successfully
+          <div className="flex items-center gap-2 text-green-600 bg-green-50 border border-green-200 px-4 py-2 rounded-lg text-sm font-medium w-full sm:w-auto">
+            <CheckCircle className="h-4 w-4 shrink-0" /> Settings saved
           </div>
         )}
       </div>
 
+      {/* Settings nav — horizontal pills on mobile, sidebar on md+ */}
+      <div className="flex gap-1 overflow-x-auto pb-1 md:hidden">
+        {navItems.map(item => (
+          <button
+            key={item.key}
+            onClick={() => setActiveSection(item.key)}
+            className={`flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-sm font-medium whitespace-nowrap transition-colors ${
+              activeSection === item.key
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <item.icon className="h-4 w-4" />
+            {item.label}
+          </button>
+        ))}
+      </div>
+
       <div className="grid gap-6 md:grid-cols-[220px_1fr]">
-        {/* Sidebar */}
-        <Card className="h-fit">
+        {/* Desktop sidebar only */}
+        <Card className="h-fit hidden md:block">
           <CardContent className="p-3">
             <nav className="flex flex-col gap-1">
               {navItems.map(item => (
@@ -278,7 +366,7 @@ export default function Settings() {
                   </div>
                 </div>
                 <div className="flex justify-end pt-2">
-                  <Button onClick={handleSave}><Save className="h-4 w-4 mr-2" />Save Changes</Button>
+                  <Button onClick={handleSave} disabled={savingSettings}><Save className="h-4 w-4 mr-2" />Save Changes</Button>
                 </div>
               </CardContent>
             </Card>
@@ -312,7 +400,7 @@ export default function Settings() {
                   </div>
                 ))}
                 <div className="flex justify-end pt-2">
-                  <Button onClick={handleSave}><Save className="h-4 w-4 mr-2" />Save Preferences</Button>
+                  <Button onClick={handleSave} disabled={savingSettings}><Save className="h-4 w-4 mr-2" />Save Preferences</Button>
                 </div>
               </CardContent>
             </Card>
@@ -322,7 +410,7 @@ export default function Settings() {
           {activeSection === "staff" && (
             <Card>
               <CardHeader>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div>
                     <CardTitle className="flex items-center gap-2"><Users className="h-5 w-5" />Staff Management</CardTitle>
                     <CardDescription>
@@ -330,7 +418,7 @@ export default function Settings() {
                     </CardDescription>
                   </div>
                   {isAdmin && (
-                    <Button size="sm" onClick={openAdd}>
+                    <Button size="sm" onClick={openAdd} className="w-full sm:w-auto">
                       <Plus className="h-4 w-4 mr-2" />Add Staff
                     </Button>
                   )}
@@ -354,7 +442,7 @@ export default function Settings() {
                 ) : (
                   <div className="flex flex-col gap-3">
                     {staff.map(s => (
-                      <div key={s.id} className="flex items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors">
+                      <div key={s.id} className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-3 border rounded-lg hover:bg-muted/30 transition-colors gap-3">
                         <div className="flex items-center gap-3">
                           <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold text-sm">
                             {s.full_name.split(" ").map((n: string) => n[0]).slice(0, 2).join("")}
@@ -413,29 +501,42 @@ export default function Settings() {
                 <CardDescription>Manage passwords and access control</CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-6">
-                <div className="grid gap-4">
+                <form className="grid gap-4" onSubmit={handlePasswordChange}>
                   <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Change Password</h3>
-                  <div><Label className="text-xs font-medium">Current Password</Label><Input type="password" placeholder="••••••••" /></div>
-                  <div className="grid sm:grid-cols-2 gap-4">
-                    <div><Label className="text-xs font-medium">New Password</Label><Input type="password" placeholder="••••••••" /></div>
-                    <div><Label className="text-xs font-medium">Confirm New Password</Label><Input type="password" placeholder="••••••••" /></div>
+                  <div>
+                    <Label htmlFor="current-password" className="text-xs font-medium">Current Password</Label>
+                    <Input id="current-password" type="password" autoComplete="current-password" required
+                      value={passwords.current} onChange={e => setPasswords(previous => ({ ...previous, current: e.target.value }))} />
                   </div>
-                </div>
+                  <div className="grid sm:grid-cols-2 gap-4">
+                    <div>
+                      <Label htmlFor="new-password" className="text-xs font-medium">New Password</Label>
+                      <Input id="new-password" type="password" autoComplete="new-password" required minLength={6}
+                        value={passwords.next} onChange={e => setPasswords(previous => ({ ...previous, next: e.target.value }))} />
+                    </div>
+                    <div>
+                      <Label htmlFor="confirm-password" className="text-xs font-medium">Confirm New Password</Label>
+                      <Input id="confirm-password" type="password" autoComplete="new-password" required
+                        value={passwords.confirm} onChange={e => setPasswords(previous => ({ ...previous, confirm: e.target.value }))} />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <Button disabled={savingPassword} type="submit">
+                      {savingPassword ? 'Changing Password…' : 'Change Password'}
+                    </Button>
+                  </div>
+                </form>
                 <div className="grid gap-3">
                   <h3 className="text-sm font-semibold text-muted-foreground uppercase tracking-wide">Access Control</h3>
                   {[
                     { label: "Role-Based Access Control", desc: "ADMIN: full access · STAFF: read & limited write" },
-                    { label: "Session Timeout", desc: "Auto-logout after 24 hours of inactivity" },
-                    { label: "Activity Logs", desc: "All logins and data changes are recorded" },
+                    { label: "Session Lifetime", desc: "Sign-in sessions expire after seven days" },
                   ].map(item => (
                     <div key={item.label} className="flex items-center justify-between py-3 border-b last:border-0">
                       <div><p className="font-medium text-sm">{item.label}</p><p className="text-xs text-muted-foreground">{item.desc}</p></div>
                       <Badge variant="secondary" className="text-xs">Active</Badge>
                     </div>
                   ))}
-                </div>
-                <div className="flex justify-end">
-                  <Button onClick={handleSave}><Save className="h-4 w-4 mr-2" />Save Security Settings</Button>
                 </div>
               </CardContent>
             </Card>

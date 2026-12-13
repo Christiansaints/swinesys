@@ -1,10 +1,20 @@
 import { Router, Request, Response } from 'express';
+import { randomBytes } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import prisma from '../config/db';
-import { authenticateToken } from '../middleware/authMiddleware';
+import { authenticateToken, requireAdmin } from '../middleware/authMiddleware';
 
 const router = Router();
 
 router.use(authenticateToken); // Protect all breeding stock routes
+
+function pigIdPrefix(gender: unknown) {
+  const value = typeof gender === 'string' ? gender.trim().toUpperCase() : '';
+  if (value === 'SOW' || value === 'GILT' || value === 'BOAR') return value;
+  if (value === 'FEMALE' || value === 'F') return 'SOW';
+  if (value === 'MALE' || value === 'M') return 'BOAR';
+  return 'PIG';
+}
 
 // GET all
 router.get('/', async (req: Request, res: Response) => {
@@ -22,7 +32,7 @@ router.get('/', async (req: Request, res: Response) => {
 router.get('/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     const pig = await prisma.breedingStock.findUnique({
-      where: { id: req.params.id }
+      where: { id: req.params.id as string }
     });
     if (!pig) {
       res.status(404).json({ error: 'Pig not found' });
@@ -37,14 +47,22 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
 // POST create
 router.post('/', async (req: Request, res: Response) => {
   try {
-    const data = req.body;
-    // ensure birth_date is Date object if passed as string
+    const data = { ...req.body };
+    delete data.id;
     if (data.birth_date) data.birth_date = new Date(data.birth_date);
-    
-    const pig = await prisma.breedingStock.create({
-      data
-    });
-    res.status(201).json(pig);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const pig_id = `${pigIdPrefix(data.gender)}-${randomBytes(6).toString('hex').toUpperCase()}`;
+      try {
+        const pig = await prisma.breedingStock.create({ data: { ...data, pig_id } });
+        res.status(201).json(pig);
+        return;
+      } catch (error) {
+        const collision = error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002' &&
+          Array.isArray(error.meta?.target) && error.meta.target.includes('pig_id');
+        if (!collision || attempt === 2) throw error;
+      }
+    }
   } catch (error: any) {
     res.status(400).json({ error: 'Failed to create pig', details: error.message });
   }
@@ -53,11 +71,13 @@ router.post('/', async (req: Request, res: Response) => {
 // PUT update
 router.put('/:id', async (req: Request, res: Response) => {
   try {
-    const data = req.body;
+    const data = { ...req.body };
+    delete data.id;
+    delete data.pig_id;
     if (data.birth_date) data.birth_date = new Date(data.birth_date);
     
     const pig = await prisma.breedingStock.update({
-      where: { id: req.params.id },
+      where: { id: req.params.id as string },
       data
     });
     res.json(pig);
@@ -67,10 +87,10 @@ router.put('/:id', async (req: Request, res: Response) => {
 });
 
 // DELETE
-router.delete('/:id', async (req: Request, res: Response) => {
+router.delete('/:id', requireAdmin, async (req: Request, res: Response) => {
   try {
     await prisma.breedingStock.delete({
-      where: { id: req.params.id }
+      where: { id: req.params.id as string }
     });
     res.status(204).send();
   } catch (error: any) {
