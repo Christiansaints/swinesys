@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import prisma from '../config/db';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware';
+import { completedWeaning, countWeanedStock } from '../services/weanedStock';
 
 const router = Router();
 
@@ -14,28 +15,45 @@ const DEFAULT_CATEGORIES = [
   { category_name: 'Growers',        quantity_per_pig: 1.5, feed_type: 'Grower Feed',        sort_order: 4 },
   { category_name: 'Breeding Boars', quantity_per_pig: 2.5, feed_type: 'Maintenance Feed',  sort_order: 5 },
   { category_name: 'Resting Sows',   quantity_per_pig: 2.0, feed_type: 'Maintenance Feed',  sort_order: 6 },
+  { category_name: 'Matured Pigs',   quantity_per_pig: 0,   feed_type: null,                sort_order: 7 },
 ];
 
-// Seed defaults if table is empty
-async function ensureDefaultCategories() {
-  const count = await prisma.feedingCategory.count();
-  if (count === 0) {
-    await prisma.feedingCategory.createMany({ data: DEFAULT_CATEGORIES });
+async function feedingCategories() {
+  const ordered = { orderBy: { sort_order: 'asc' as const } };
+  const categories = await prisma.feedingCategory.findMany(ordered);
+  if (!categories.length) {
+    await prisma.feedingCategory.createMany({ data: DEFAULT_CATEGORIES, skipDuplicates: true });
+    return prisma.feedingCategory.findMany(ordered);
   }
+  const growers = categories.find(row => row.category_name === 'Growers');
+  if (!growers || categories.some(row => row.category_name === 'Matured Pigs')) return categories;
+
+  // These pigs previously used the Growers ration. Keep that ration as their starting value.
+  await prisma.feedingCategory.createMany({
+    data: {
+      category_name: 'Matured Pigs', quantity_per_pig: growers.quantity_per_pig,
+      feed_type: growers.feed_type, sort_order: categories[categories.length - 1].sort_order + 1,
+    },
+    skipDuplicates: true,
+  });
+  return prisma.feedingCategory.findMany(ordered);
 }
 
 // ─── HELPER: compute live pig counts per category ──────────────────────────
-async function getLivePigCounts() {
+async function getLivePigCounts(): Promise<Record<string, number>> {
   const now = new Date();
   const nursingCutoff = new Date(now.getTime() - 28 * 24 * 60 * 60 * 1000); // 28 days ago
 
-  const [breedingStock, weaningRecords, farrowRecords] = await Promise.all([
+  const [breedingStock, weaningRecords, farrowRecords, salesRecords] = await Promise.all([
     prisma.breedingStock.findMany({ select: { gender: true, breeding_status: true } }),
-    prisma.weaningRecord.findMany({ select: { total_left: true, maturity_due_date: true } }),
+    prisma.weaningRecord.findMany({
+      where: completedWeaning, select: { total_left: true, maturity_due_date: true, weaning_date: true },
+    }),
     prisma.farrowRecord.findMany({
       select: { farrow_date: true },
       where: { farrow_date: { gte: nursingCutoff } },
     }),
+    prisma.salesRecord.findMany({ select: { category: true, quantity: true, sale_date: true } }),
   ]);
 
   const nursingFarrowCount = farrowRecords.length;
@@ -55,13 +73,7 @@ async function getLivePigCounts() {
     nursingFarrowCount
   );
 
-  const weaners = weaningRecords
-    .filter(r => !r.maturity_due_date || new Date(r.maturity_due_date) > now)
-    .reduce((sum, r) => sum + (r.total_left ?? 0), 0);
-
-  const growers = weaningRecords
-    .filter(r => r.maturity_due_date && new Date(r.maturity_due_date) <= now)
-    .reduce((sum, r) => sum + (r.total_left ?? 0), 0);
+  const { available } = countWeanedStock(weaningRecords, salesRecords, now);
 
   const breedingBoars = breedingStock.filter(p => {
     const g = (p.gender ?? '').toUpperCase();
@@ -77,8 +89,9 @@ async function getLivePigCounts() {
   return {
     'Pregnant Sows':  pregnantSows,
     'Nursing Sows':   nursingSows,
-    'Weaners':        weaners,
-    'Growers':        growers,
+    'Weaners':        available.weaners,
+    'Growers':        available.growers,
+    'Matured Pigs':   available.maturedPigs,
     'Breeding Boars': breedingBoars,
     'Resting Sows':   restingSows,
   };
@@ -89,9 +102,7 @@ async function getLivePigCounts() {
 // GET /api/feeding-monitor/categories
 router.get('/categories', async (req: Request, res: Response) => {
   try {
-    await ensureDefaultCategories();
-    const cats = await prisma.feedingCategory.findMany({ orderBy: { sort_order: 'asc' } });
-    res.json(cats);
+    res.json(await feedingCategories());
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }
@@ -140,20 +151,20 @@ router.delete('/categories/:id', requireAdmin, async (req: Request, res: Respons
 // GET /api/feeding-monitor/summary
 router.get('/summary', async (req: Request, res: Response) => {
   try {
-    await ensureDefaultCategories();
     const [categories, pigCounts] = await Promise.all([
-      prisma.feedingCategory.findMany({ orderBy: { sort_order: 'asc' } }),
+      feedingCategories(),
       getLivePigCounts(),
     ]);
 
     const rows = categories.map(cat => {
-      const autoNumPigs = (pigCounts as any)[cat.category_name] ?? 0;
+      const autoNumPigs = pigCounts[cat.category_name] ?? 0;
       const numPigs = cat.manual_pig_count !== null ? cat.manual_pig_count : autoNumPigs;
       const totalAmount = numPigs * cat.quantity_per_pig;
       return {
         id: cat.id,
         category_name: cat.category_name,
         number_of_pigs: numPigs,
+        automatic_pig_count: autoNumPigs,
         is_manual_override: cat.manual_pig_count !== null,
         manual_pig_count: cat.manual_pig_count,
         quantity_per_pig: cat.quantity_per_pig,

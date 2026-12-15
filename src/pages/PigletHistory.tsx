@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import BatchHealthHistory from '@/components/BatchHealthHistory';
 import { useFarmDataRefresh } from '@/hooks/useFarmDataRefresh';
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -407,6 +408,7 @@ export default function PigletHistory() {
           </Card>
         </TabsContent>
       </Tabs>
+      <BatchHealthHistory timeline />
 
       {/* Log Event Dialog */}
       <Dialog open={isAddOpen || isEditOpen} onOpenChange={(open) => {

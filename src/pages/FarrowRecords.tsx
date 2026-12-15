@@ -31,7 +31,6 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogD
 import api, { submitFarmEntry } from '../services/api';
 import { toast } from 'sonner';
 import { staffPrimaryBtn, staffDialogFooter } from '@/lib/staffMobile';
-import { useBreedingConfig } from '@/hooks/useBreedingConfig';
 import { useFarmDataRefresh } from '@/hooks/useFarmDataRefresh';
 
 const ITEMS_PER_PAGE = 5;
@@ -39,7 +38,7 @@ const ITEMS_PER_PAGE = 5;
 export default function FarrowRecords() {
   const [farrowRecords, setFarrowRecords] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") ?? "");
   const [complicationFilter, setComplicationFilter] = useState("all");
   const [page, setPage] = useState(1);
 
@@ -47,10 +46,6 @@ export default function FarrowRecords() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [currentRecord, setCurrentRecord] = useState<any>(null);
-
-  // Breeding cycle standards — synced from backend Breeding Dates config
-  const breedingConfig = useBreedingConfig();
-  const weaningDays = breedingConfig.weaning;
 
   // Form State
   const [formData, setFormData] = useState({
@@ -66,7 +61,6 @@ export default function FarrowRecords() {
     male_piglets: "" as number | string,
     female_piglets: "" as number | string,
     mortality: "" as number | string,
-    total_left: "" as number | string,
     weaning_due_date: "",
     complications: "None",
     notes: ""
@@ -83,38 +77,11 @@ export default function FarrowRecords() {
   useEffect(fetchMatingOptions, []);
 
 
-  // Synchronize Mortality (Piglet History Quantity = Total Born - Still Alive/Born Alive) and Total Left
-  useEffect(() => {
-    if (formData.total_born !== "" && formData.born_alive !== "") {
-      const born = Number(formData.total_born) || 0;
-      const alive = Number(formData.born_alive) || 0;
-      const calcMortality = Math.max(0, born - alive);
-      setFormData(prev => ({
-        ...prev,
-        mortality: calcMortality,
-        total_left: alive
-      }));
-    } else if (formData.total_born !== "") {
-      const born = Number(formData.total_born) || 0;
-      const mort = Number(formData.mortality) || 0;
-      setFormData(prev => ({
-        ...prev,
-        total_left: Math.max(0, born - mort)
-      }));
-    }
-  }, [formData.total_born, formData.born_alive]);
-
-  // Sync total_left if mortality is manually adjusted without born_alive
-  useEffect(() => {
-    if (formData.total_born !== "" && formData.born_alive === "") {
-      const born = Number(formData.total_born) || 0;
-      const mort = Number(formData.mortality) || 0;
-      setFormData(prev => ({
-        ...prev,
-        total_left: Math.max(0, born - mort)
-      }));
-    }
-  }, [formData.mortality]);
+  const formTotalBorn = Number(formData.total_born);
+  const bornAlive = Number(formData.born_alive);
+  const birthLosses = formData.born_alive === "" ? 0 : Math.max(0, formTotalBorn - bornAlive);
+  const mortality = Math.max(birthLosses, Number(formData.mortality));
+  const totalLeft = Math.max(0, formTotalBorn - mortality);
 
 
   const fetchData = () => {
@@ -138,14 +105,13 @@ export default function FarrowRecords() {
     try {
       const payload = {
         ...formData,
-        total_born: formData.total_born === "" ? 0 : Number(formData.total_born),
-        born_alive: formData.born_alive === "" ? 0 : Number(formData.born_alive),
+        total_born: formTotalBorn,
+        born_alive: formData.born_alive === "" ? formTotalBorn : bornAlive,
         stillborn: formData.stillborn === "" ? 0 : Number(formData.stillborn),
         weak_piglets: formData.weak_piglets === "" ? 0 : Number(formData.weak_piglets),
         male_piglets: formData.male_piglets === "" ? 0 : Number(formData.male_piglets),
         female_piglets: formData.female_piglets === "" ? 0 : Number(formData.female_piglets),
-        mortality: formData.mortality === "" ? 0 : Number(formData.mortality),
-        total_left: formData.total_left === "" ? 0 : Number(formData.total_left),
+        mortality,
         farrow_date: formData.farrow_date === "" ? new Date().toISOString() : formData.farrow_date,
         weaning_due_date: formData.weaning_due_date === "" ? null : formData.weaning_due_date,
       };
@@ -195,7 +161,6 @@ export default function FarrowRecords() {
       male_piglets: "",
       female_piglets: "",
       mortality: "",
-      total_left: "",
       weaning_due_date: "",
       complications: "None",
       notes: ""
@@ -218,7 +183,6 @@ export default function FarrowRecords() {
       male_piglets: rec.male_piglets || 0,
       female_piglets: rec.female_piglets || 0,
       mortality: rec.mortality || 0,
-      total_left: rec.total_left || 0,
       weaning_due_date: rec.weaning_due_date ? rec.weaning_due_date.substring(0, 10) : "",
       complications: rec.complications || "None",
       notes: rec.notes || "",
@@ -459,11 +423,14 @@ export default function FarrowRecords() {
             </div>
             <div className="space-y-2">
               <Label>Mortality</Label>
-              <Input type="number" value={formData.mortality} onChange={(e) => setFormData({ ...formData, mortality: e.target.value === "" ? "" : Number(e.target.value) })} />
+              <Input type="number" min={birthLosses} placeholder={String(birthLosses)} value={formData.mortality} onChange={(e) => setFormData({ ...formData, mortality: e.target.value === "" ? "" : Number(e.target.value) })} />
+              {birthLosses > Number(formData.mortality) && formData.mortality !== "" && (
+                <p className="text-xs text-muted-foreground">Mortality includes {birthLosses} piglets that were not born alive.</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label>Total Left</Label>
-              <Input type="number" value={formData.total_left} readOnly className="bg-muted text-muted-foreground" />
+              <Input type="number" value={formData.total_born === "" ? "" : totalLeft} readOnly className="bg-muted text-muted-foreground" />
             </div>
             <div className="space-y-2">
               <Label>Weaning Due Date</Label>

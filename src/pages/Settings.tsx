@@ -14,6 +14,7 @@ import { Settings as SettingsIcon, Bell, Shield, Building2, Users, Save, CheckCi
 import api, { changePassword } from '../services/api';
 import { toast } from 'sonner';
 import { useAuth } from '../contexts/AuthContext';
+import { Link } from 'react-router-dom';
 
 type Section = "farm" | "notifications" | "staff" | "security";
 
@@ -274,6 +275,11 @@ export default function Settings() {
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
           <p className="text-muted-foreground">Manage farm configuration, staff, and system preferences</p>
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2 text-sm text-primary underline">
+            {isAdmin && <Link to="/settings/batch-health">Batch health thresholds</Link>}
+            <Link to="/privacy">Data privacy notice</Link>
+            <a href={import.meta.env.BASE_URL + 'farm-staff-quick-reference.html'}>Farm staff quick reference</a>
+          </div>
         </div>
         {saved && (
           <div className="flex items-center gap-2 text-green-600 bg-green-50 border border-green-200 px-4 py-2 rounded-lg text-sm font-medium w-full sm:w-auto">

@@ -45,16 +45,18 @@ The Docker entrypoint runs `prisma migrate deploy` before starting the server. T
 
 The default Blueprint starts with a new database. For an existing deployment or data import, first take a PostgreSQL backup and test the restore into a separate database. Use PostgreSQL client tools in a Docker container matched to the database major version. Preserve that backup until the new deployment has been verified.
 
-For a database that predates Prisma migration history, apply only its pending additive SQL files to the restored copy. The earlier files are `server/prisma/refresh-sessions.sql`, `server/prisma/auth-limits-batch-health.sql`, and `server/prisma/system-settings.sql`. The offline receipt table is defined in `server/prisma/migrations/202612130002_offline_submissions/migration.sql`. Review existing tables before applying any of these files.
+For a database that predates Prisma migration history, apply only its pending SQL files to the restored copy. The earlier files are `server/prisma/refresh-sessions.sql`, `server/prisma/auth-limits-batch-health.sql`, and `server/prisma/system-settings.sql`. The offline receipt table is defined in `server/prisma/migrations/202612130002_offline_submissions/migration.sql`. When adopting the current schema manually, apply the batch health history and policy migrations in order after those prerequisites exist. Review existing tables and constraints before applying any of these files.
 
-After the restored copy matches the current schema, baseline it using the built image. Supply its connection string as `DATABASE_URL` in an ignored file such as `.env.adopt`. The comparison must succeed before recording either migration.
+After the restored copy matches the current schema, baseline it using the built image. Supply its connection string as `DATABASE_URL` in an ignored file such as `.env.adopt`. The comparison must succeed before recording the migrations. Verify separately that the health history migration's batch backfill and classification check constraint are present before marking it applied.
 
 ```sh
 docker build -t swinesys:local .
 docker run --rm --env-file .env.adopt swinesys:local sh -c '
   ./node_modules/.bin/prisma migrate diff --from-schema-datasource prisma/schema.prisma --to-schema-datamodel prisma/schema.prisma --exit-code &&
   ./node_modules/.bin/prisma migrate resolve --applied 202612130001_initial &&
-  ./node_modules/.bin/prisma migrate resolve --applied 202612130002_offline_submissions
+  ./node_modules/.bin/prisma migrate resolve --applied 202612130002_offline_submissions &&
+  ./node_modules/.bin/prisma migrate resolve --applied 202612140001_batch_health_history &&
+  ./node_modules/.bin/prisma migrate resolve --applied 202612140002_batch_health_policy
 '
 ```
 
@@ -67,13 +69,14 @@ Point the web service at the verified database using its internal Render connect
 - Reconnect and verify that the entry appears once. Browsers with Background Sync and Web Locks can replay entries through the service worker. In other browsers, the signed-in page submits them when it reconnects or when you select **Sync now**.
 - If the dashboard asks you to review a draft, check the server records before resubmitting it. The dashboard lets you download the draft. If an interrupted submission has an uncertain outcome, the server receipt prevents a second creation from the same queued request.
 
-Offline entry is limited to creating records. Edits, deletions, account operations, and actions that need a server-generated ID require a connection. Use the same browser profile to recover drafts. The queue keeps users' entries separate and stores form data locally without storing passwords or bearer tokens.
+Offline creation also supports versioned treatment edits and confirmed Admin treatment deletions. A new treatment may wait for a queued weaning record when the batch number is already assigned. Other modules' edits and deletions, account operations, and entries that require an unassigned server ID require a connection. Use the same signed-in session and browser profile to work offline and recover drafts. The queue keeps users' entries separate and stores form data locally without storing passwords or bearer tokens.
 
-## Health prediction configuration
+## Batch health threshold configuration
 
-The inference endpoint, the trained LSTM files and their preprocessing, and the approved fallback policy must come from the project owner. The repository contains the inference client and fallback evaluator. It has no model export or approved production cutoffs to bundle.
+After applying migrations, an Admin can save the farm-approved fallback thresholds in **Settings → Batch health thresholds**. The application stores the policy, approval reference, and the administrator and time of each change. When the model cannot run and no policy is available, the Dashboard reports configuration required. The optional `BATCH_HEALTH_THRESHOLDS` environment value supports an existing approved policy until it is replaced in Settings. See [indicator definitions and API](README.md#batch-health-assessments).
 
-- Set `BATCH_HEALTH_LSTM_URL` in the Render web service environment when a real inference endpoint is available. It must accept the application request and return the class and model version described in the README. A model with a different feature shape or preprocessing requires an adapter validated against its training pipeline.
-- Set `BATCH_HEALTH_THRESHOLDS` when the farm has an approved policy covering mortality, feed per weaned piglet, and average weaning weight. Use the schema in the README and include its revision and approval basis. The app validates supplied cutoffs at startup. [SwineSys configuration format](README.md#batch-health-predictions).
+For a deployment with a verified model, set `BATCH_HEALTH_LSTM_URL` to the inference endpoint and optionally set `BATCH_HEALTH_LSTM_TIMEOUT_MS` (default 2000 milliseconds). Use HTTPS for a remote service or an approved internal endpoint. In Render, set these variables in the service's Environment settings. Check the [request and attribution contract](AI_MODEL_IMPLEMENTATION_STATUS.md) before enabling the service.
 
-Until either option is configured, the app displays **Assessment unavailable** and the server emits a single configuration warning. Inference outages use an approved policy when one is configured. Model predictions resume automatically after the endpoint recovers.
+## Publish the installation's data privacy notice
+
+Set `PRIVACY_CONTROLLER_NAME` to the operating organization's name, `PRIVACY_CONTACT_EMAIL` to its privacy contact, and `PRIVACY_RETENTION_NOTICE` to the actual retention periods for account records, records containing personal data, security logs, and backups. The public `/privacy` page reads these values from the running server. The sign-in page and Settings both link to the notice. Verify the details on the deployed page before issuing accounts.

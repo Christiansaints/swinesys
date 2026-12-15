@@ -3,7 +3,7 @@ import type { FarrowRecord, Prisma } from '@prisma/client';
 import prisma from '../config/db';
 import { authenticateToken, requireAdmin } from '../middleware/authMiddleware';
 import { resolveBreedingStockId } from '../utils/resolvePig';
-import { addDays, breedingDurations, isFarrowDraft, isWeaningDraft, matingDraftNotes, weaningDraftRemarks } from '../services/breedingLifecycle';
+import { addDays, breedingDurations, isFarrowDraft, isWeaningDraft, lockFarrow, matingDraftNotes, weaningDraftRemarks } from '../services/breedingLifecycle';
 
 const router = Router();
 router.use(authenticateToken);
@@ -51,7 +51,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
   }
 });
 
-async function normalizeFarrowBody(body: Record<string, unknown>) {
+async function normalizeFarrowBody(body: Record<string, unknown>, requireSow: boolean) {
   const data = { ...body } as Record<string, unknown>;
 
   // Resolve sow_id — accept either a UUID or a display pig_id (e.g. SOW-101)
@@ -61,8 +61,13 @@ async function normalizeFarrowBody(body: Record<string, unknown>) {
     } catch (e: any) {
       throw new Error(`Invalid sow: ${e.message}. Please select a valid sow from the dropdown.`);
     }
-  } else {
+  } else if (requireSow || data.sow_id !== undefined) {
     throw new Error('Sow is required. Please select a sow from the dropdown.');
+  }
+
+  if (data.mortality !== undefined &&
+      (typeof data.mortality !== 'number' || !Number.isSafeInteger(data.mortality) || data.mortality < 0)) {
+    throw new Error('Enter mortality as a nonnegative whole number.');
   }
 
   if (data.farrow_date) data.farrow_date = new Date(data.farrow_date as string);
@@ -77,6 +82,11 @@ async function normalizeFarrowBody(body: Record<string, unknown>) {
   delete data.created_at;
 
   return data;
+}
+
+function farrowCounts(totalBorn: number, bornAlive: number, recordedMortality: number) {
+  const mortality = Math.max(recordedMortality, totalBorn - bornAlive, 0);
+  return { mortality, total_left: Math.max(0, totalBorn - mortality) };
 }
 
 async function syncWeaning(tx: Prisma.TransactionClient, farrow: FarrowRecord) {
@@ -94,8 +104,8 @@ async function syncWeaning(tx: Prisma.TransactionClient, farrow: FarrowRecord) {
     weaning_date: weaningDate,
     maturity_due_date: maturityDueDate,
     current_age: ageOn(weaningDate),
-    piglets_weaned: farrow.born_alive,
-    total_left: farrow.born_alive,
+    piglets_weaned: farrow.total_left,
+    total_left: farrow.total_left,
   };
 
   if (linked.length === 0) {
@@ -142,10 +152,7 @@ async function detachWeaning(tx: Prisma.TransactionClient, farrowId: string) {
  * Uses a notes tag `[farrow:{id}]` to identify and upsert the auto-generated entry.
  */
 async function syncFarrowDeaths(tx: Prisma.TransactionClient, farrow: FarrowRecord & { sow: { pig_id: string } }) {
-  const calcMortality = (farrow.total_born !== null && farrow.born_alive !== null)
-    ? Math.max(0, (farrow.total_born ?? 0) - (farrow.born_alive ?? 0))
-    : 0;
-  const mortality = Math.max(farrow.mortality ?? 0, calcMortality);
+  const mortality = farrow.mortality;
   const batchId = farrow.litter_id || `FARROW-${farrow.id.substring(0, 8)}`;
   const sowLabel = farrow.sow?.pig_id || farrow.sow_id;
   const syncTag = `[farrow:${farrow.id}]`;
@@ -185,7 +192,8 @@ async function syncFarrowDeaths(tx: Prisma.TransactionClient, farrow: FarrowReco
 
 router.post('/', async (req: Request, res: Response) => {
   try {
-    const data = await normalizeFarrowBody(req.body) as Prisma.FarrowRecordUncheckedCreateInput;
+    const data = await normalizeFarrowBody(req.body, true) as Prisma.FarrowRecordUncheckedCreateInput;
+    Object.assign(data, farrowCounts(data.total_born, data.born_alive, data.mortality ?? 0));
     const result = await prisma.$transaction(async tx => {
       let existing: FarrowRecord | null = null;
       if (data.mating_id) {
@@ -226,12 +234,18 @@ router.post('/', async (req: Request, res: Response) => {
 
 router.put('/:id', async (req: Request, res: Response) => {
   try {
-    const data = await normalizeFarrowBody(req.body);
+    const data = await normalizeFarrowBody(req.body, false) as Partial<Prisma.FarrowRecordUncheckedCreateInput>;
     delete data.mating_id;
     const record = await prisma.$transaction(async tx => {
+      const existing = await lockFarrow(tx, req.params.id as string);
+      const counts = farrowCounts(
+        data.total_born ?? existing.total_born,
+        data.born_alive ?? existing.born_alive,
+        data.mortality ?? existing.mortality,
+      );
       const farrow = await tx.farrowRecord.update({
         where: { id: req.params.id as string },
-        data: data as Prisma.FarrowRecordUncheckedUpdateInput,
+        data: { ...data, ...counts },
         include: { sow: true },
       });
       if (farrow.notes === matingDraftNotes) {

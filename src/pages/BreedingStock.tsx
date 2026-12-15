@@ -36,7 +36,7 @@ const BREEDING_STATUS_OPTIONS = [
 ] as const;
 
 export default function BreedingStock() {
-  const [searchTerm, setSearchTerm] = useState("");
+  const [searchTerm, setSearchTerm] = useState(() => new URLSearchParams(window.location.search).get("q") ?? "");
   const [pigs, setPigs] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
 

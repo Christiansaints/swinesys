@@ -1,0 +1,41 @@
+# Updated SwineSys technical audit
+
+**Scope** · Working tree based on `d6cc4a5`, audited on 14 December 2026 in Philippine time. The original technical audit and screenshots describe the earlier revision. The working tree contains the changes described here.
+
+The [panel revision checklist](PANEL_REVISION_COMPLIANCE.md) records the 15 December 2026 additions. A configured external model can classify batches with at least 30 complete observation dates and must supply validated feature contributions for elevated alerts. Approved farm thresholds cover model outages. The in-app privacy notice and the farm staff guide are both linked from Settings. Verified model artifacts and deployment-specific privacy details still need to come from the project operator.
+
+SwineSys retains its React/TypeScript frontend, Express API, Prisma/PostgreSQL storage, Docker packaging, and Workbox PWA. The established breeding, weaning, feeding, sales, performance, finance, survey, and account workflows remain available. Existing manually entered FCR and daily weight gain fields retain their meaning. The repository still contains no verified trained LSTM or research dataset.
+
+## Health and treatment changes
+
+| Capability | Status and behavior | Evidence |
+|---|---|---|
+| Historical batch assessments | Implemented. Authenticated GET `/api/health/batch-predictions/history?batch=…&from=YYYY-MM-DD&to=YYYY-MM-DD` returns the latest 250 matching changes in chronological display order. Optional UTC date bounds use first-recorded timestamps, with an inclusive end date. Each row has a last check time and indicators. | `server/src/routes/healthRoutes.ts`, `server/src/services/batchHealthHistory.ts` |
+| Trend chart | Implemented on Dashboard and Health. Normal, At Risk and Critical have ordinal positions. LSTM and rule-based points use different series. Unavailable checks appear in the companion table and leave chart gaps. Missing indicators display as Missing. | `src/components/BatchHealthHistory.tsx`, `src/pages/Dashboard.tsx`, `src/pages/HealthMedication.tsx` |
+| Unavailable history | Implemented for new checks. Draft-only batches record an unavailable check with no classification. Missing or unconfigured assessments also retain a reason. Identical consecutive outcomes share a row and update its last check. Earlier unrecorded checks cannot be reconstructed. | `server/src/services/batchHealth.ts` |
+| Batch timeline | Implemented in Health and Piglet History. `GET /api/health/batch-timeline` combines recorded assessments, dated treatment/observation fields and recovery status, existing piglet events, and recorded farrowing and weaning mortality. Reuses tagged farrow death events where present. Legacy litter events are matched by unambiguous labels or existing source farrow tags. | `server/src/services/batchHealthHistory.ts`, `src/pages/PigletHistory.tsx`, `src/components/BatchHealthHistory.tsx` |
+| Treatment association | Implemented. Treatments can link to an existing batch and optionally to a classified assessment from that batch. Display uses the saved risk, method and first-recorded time. A newer risk does not change the linked historical classification. | `server/prisma/schema.prisma`, `server/src/routes/healthRoutes.ts`, `src/pages/HealthMedication.tsx` |
+| Clinical record fields and export | Implemented. Purpose, Comments, symptoms, diagnosis, notes, dosage, and recovery data can be saved. CSV exports the current filtered records, includes assessment metadata, and escapes spreadsheet formula prefixes. Older discarded values have no recoverable source in the inspected files. | `server/src/routes/healthRoutes.ts`, `src/pages/HealthMedication.tsx` |
+
+## PWA and consistency changes
+
+The existing twelve creation paths remain. The signed-in Health page also queues versioned treatment edits and confirmed Admin deletions. A treatment can wait for a queued weaning record when its batch number is already known. The owner check, authenticated replay, receipt keys, reconnect/retry path, review state, and foreground fallback remain active. A stale mutation produces a conflict. Review shows the current treatment or its absence and makes the queued draft downloadable for manual re-entry. See `src/lib/offlineEntries.ts`, `src/services/api.ts`, `src/sw.ts`, `src/components/OfflineEntryStatus.tsx`, and `server/src/middleware/offlineSubmission.ts`.
+
+Other record types still require connectivity for edits and deletes. Parent/child mapping is limited to the supported weaning-to-treatment case with a known batch number. Entries requiring an unassigned server identifier must wait for synchronization. Browser refresh cannot restore an authenticated offline session. Closed-tab delivery depends on service-worker control, same-origin setup, Background Sync, Web Locks, and valid authentication.
+
+## Corrections and remaining interpretation limits
+
+| Area | Revised behavior | Source |
+|---|---|---|
+| Header | Search returns authenticated record results for breeding stock, farrowing, weaning, health and sales. Notifications show current saved At Risk/Critical states with method and timestamp, honor the Health preference, and suppress older alerts when the latest check is unavailable or Normal. This is an in-app list. | `server/src/routes/analyticsRoutes.ts`, `src/layouts/DashboardLayout.tsx` |
+| Production and dashboard | Dashboard birth and revenue YTD calculations use UTC from Jan 1 through the current instant. The all-record production label is explicit. Monthly production aggregates actual farm and ledger records, and completed production, recent activities and availability exclude marked drafts. Maturity counts use due date and recorded remaining pigs, an administrative estimate. | `server/src/routes/analyticsRoutes.ts`, `server/src/services/breedingLifecycle.ts`, `src/pages/ProductionSummary.tsx` |
+| Mortality | Farrowing still recalculates remaining pigs and updates draft weaning counts. Weaning shows farrowing losses separately from additional losses. Production rates use their stage denominators. The batch-risk contract retains its original recorded mortality indicator, deaths divided by weaned plus deaths, and excludes generated draft rows. | `server/src/routes/farrowRoutes.ts`, `server/src/routes/weaningRoutes.ts`, `server/src/routes/analyticsRoutes.ts`, `server/src/services/batchHealth.ts`, `src/pages/WeaningRecords.tsx` |
+| Finance and sales | Finance uses UTC year-month keys. The server validates sale quantity, weight and price, calculates the currency total to cents from those fields, and writes the sale and finance mirror transactionally. Earlier persisted amounts were not recalculated. | `src/pages/IncomeExpenditure.tsx`, `server/src/routes/salesRoutes.ts` |
+
+## Security and deployment evidence
+
+JWT verification, refresh reuse detection, expiry, session revocation, rate limits and production cookie flags remain in the existing auth modules. Both roles can read assessments and save treatments. Only an Admin can delete a treatment, including replay. Version checks supplement authorization. Some unrelated CRUD routes retain broad role permissions and less strict validation. Verification does not establish TLS behavior on a live origin, clinical suitability, or full browser coverage. See [test results](SYSTEM_TESTING_RESULTS.md).
+
+The historical Git revision `306a7fe` tracked `server/.env` with the variable names `PORT`, `DATABASE_URL`, and `JWT_SECRET`. The current tree ignores that file. Values were not reported, and their present validity or any unauthorized access could not be verified. The repository owner should validate whether historical values remain active and rotate or revoke them if needed.
+
+Migration `server/prisma/migrations/202612140001_batch_health_history/migration.sql` is additive except for relaxing assessment risk/source nullability to record an unavailable state. Its check constraint requires risk and method to be jointly present or absent. It seeds batch identifiers from nonblank weaning rows and existing predictions, adds treatment linkage, field and revision columns, and leaves historical treatment associations unset. The local test database applied the migration. Production rollout and restore verification remain separate from this audit.

@@ -40,7 +40,7 @@ const deliveryVariant: Record<string, "default" | "secondary" | "outline"> = {
 
 export default function SalesRecord() {
   const { user } = useAuth();
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") ?? "");
   const [paymentFilter, setPaymentFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<any[]>([]);
@@ -81,7 +81,7 @@ export default function SalesRecord() {
   useFarmDataRefresh(() => { fetchData(); fetchAvailability(); });
 
   const handleSave = async () => {
-    const total_amount = form.quantity * form.weight * form.price_per_kg;
+    const total_amount = Math.round(form.quantity * form.weight * form.price_per_kg * 100) / 100;
     try {
       if (isEditOpen) {
         await api.put(`/sales/${currentRecord.id}`, { ...form, total_amount });

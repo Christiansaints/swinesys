@@ -78,15 +78,31 @@ enum BatchHealthSource {
 model BatchHealthPrediction {
   id             String            @id @default(uuid())
   batch_number   String
-  risk           BatchHealthRisk
-  source         BatchHealthSource
+  risk           BatchHealthRisk?
+  source         BatchHealthSource?
   indicators     Json
   evidence       Json
   fingerprint    String
   checked_at     DateTime
   recorded_at    DateTime          @default(now())
+  batch          FarmBatch         @relation(fields: [batch_number], references: [number])
+  treatments     HealthRecord[]
 
   @@index([batch_number, checked_at])
+}
+
+model FarmBatch {
+  number      String                  @id
+  assessments BatchHealthPrediction[]
+  treatments  HealthRecord[]
+}
+
+model BatchHealthPolicyRevision {
+  id                  Int      @id @default(autoincrement())
+  policy              Json
+  created_at          DateTime @default(now())
+  created_by_id       String
+  created_by_username String
 }
 
 model BreedingStock {
@@ -193,9 +209,19 @@ model HealthRecord {
   treatment_date  DateTime
   recovery_status String?
   notes           String?
+  purpose         String?
+  comments        String?
+  batch_number    String?
+  assessment_id   String?
+  revision        Int      @default(0)
   created_at      DateTime @default(now())
 
   pig BreedingStock? @relation(fields: [pig_id], references: [id])
+  batch FarmBatch? @relation(fields: [batch_number], references: [number])
+  assessment BatchHealthPrediction? @relation(fields: [assessment_id], references: [id], onDelete: Restrict)
+
+  @@index([batch_number, treatment_date])
+  @@index([assessment_id])
 }
 
 model BreedingSchedule {

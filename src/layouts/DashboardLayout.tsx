@@ -19,7 +19,6 @@ import {
   Menu,
   User,
   LogOut,
-  ClipboardList,
   History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -47,6 +46,9 @@ import { isStaffRole } from "@/lib/roles";
 import StaffBottomNav from "@/components/staff/StaffBottomNav";
 import OfflineEntryStatus from "@/components/OfflineEntryStatus";
 import { cn } from "@/lib/utils";
+import api from '@/services/api';
+import { methodLabel, riskLabel, type Assessment } from '@/lib/healthAssessment';
+import AlertFactors from '@/components/AlertFactors';
 
 const fullNavItems = [
   { title: "Dashboard", href: "/", icon: LayoutDashboard },
@@ -74,11 +76,30 @@ export default function DashboardLayout() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const [notifOpen, setNotifOpen] = useState(false);
-  const notifications = [
-    { id: 1, message: "New pig added to Breeding Stock" },
-    { id: 2, message: "Mating scheduled for 2026-06-01" },
-    { id: 3, message: "Health check required for Pig #T-7711" },
-  ];
+  const [notifications, setNotifications] = useState<Array<Assessment & { batch_number: string }>>();
+  const [notificationError, setNotificationError] = useState(false);
+  const [query, setQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [results, setResults] = useState<Array<{ id: string; page: string; label: string; filter: string }>>();
+
+  function searchRecords(event: React.FormEvent) {
+    event.preventDefault();
+    if (query.trim().length < 2) return;
+    setSearchOpen(true);
+    setSearchError(false);
+    setResults(undefined);
+    void api.get('/analytics/search', { params: { q: query.trim() } })
+      .then(({ data }) => setResults(data)).catch(() => setSearchError(true));
+  }
+
+  function openNotifications() {
+    setNotifOpen(true);
+    setNotificationError(false);
+    setNotifications(undefined);
+    void api.get('/analytics/notifications').then(({ data }) => setNotifications(data))
+      .catch(() => setNotificationError(true));
+  }
 
   const handleLogout = () => {
     logout();
@@ -167,12 +188,16 @@ export default function DashboardLayout() {
               isStaff ? "hidden sm:block" : undefined
             )}
           >
-            <form onSubmit={(e) => e.preventDefault()}>
+            <form onSubmit={searchRecords}>
               <div className="relative">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
                   type="search"
-                  placeholder="Search pigs, records..."
+                  aria-label="Search farm records"
+                  placeholder="Search pigs, batches, treatments or sales"
+                  value={query}
+                  maxLength={100}
+                  onChange={e => setQuery(e.target.value)}
                   className="w-full appearance-none bg-background pl-8 shadow-none md:w-2/3 lg:w-1/3 min-h-11"
                 />
               </div>
@@ -184,7 +209,7 @@ export default function DashboardLayout() {
               variant="outline"
               size="icon"
               className="rounded-full min-h-11 min-w-11"
-              onClick={() => setNotifOpen(true)}
+              onClick={openNotifications}
             >
               <Bell className="h-4 w-4" />
               <span className="sr-only">Toggle notifications</span>
@@ -213,13 +238,22 @@ export default function DashboardLayout() {
           <DialogContent className="sm:max-w-[400px]">
             <DialogHeader>
               <DialogTitle>Notifications</DialogTitle>
-              <DialogDescription>Recent activity alerts</DialogDescription>
+              <DialogDescription>Latest recorded batch health alerts</DialogDescription>
             </DialogHeader>
-            <div className="flex flex-col gap-2 py-2">
-              {notifications.map((n) => (
+            <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto py-2">
+              {notificationError ? <p role="status">Could not load health alerts.</p>
+                : !notifications ? <p role="status">Loading alerts…</p>
+                : notifications.length === 0 ? <p>No current health alerts.</p> : null}
+              {notifications?.map((n) => (
                 <div key={n.id} className="flex items-start gap-2">
                   <Bell className="h-4 w-4 text-primary" />
-                  <span>{n.message}</span>
+                  <div className="min-w-0 space-y-2">
+                    <Link className="block break-words" to={'/health?batch=' + encodeURIComponent(n.batch_number)} onClick={() => setNotifOpen(false)}>
+                      {n.batch_number} · {riskLabel(n.risk)} · {methodLabel(n.source)}
+                      <span className="block text-xs text-muted-foreground">{new Date(n.recorded_at).toLocaleString()}</span>
+                    </Link>
+                    <AlertFactors risk={n.risk} source={n.source} evidence={n.evidence} />
+                  </div>
                 </div>
               ))}
             </div>
@@ -230,6 +264,22 @@ export default function DashboardLayout() {
             </DialogClose>
           </DialogContent>
         </Dialog>
+        <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Farm record search</DialogTitle><DialogDescription>Select a result to open its records page.</DialogDescription></DialogHeader>
+            {searchError ? <p role="status">Could not search farm records.</p>
+              : !results ? <p role="status">Searching…</p>
+              : results.length === 0 ? <p>No matching farm records.</p> : (
+                <ul className="max-h-80 space-y-2 overflow-y-auto">
+                  {results.map(result => <li key={result.page + result.id}>
+                    <Link className="text-primary underline" to={result.page + '?q=' + encodeURIComponent(result.filter)}
+                      onClick={() => setSearchOpen(false)}>{result.label}</Link>
+                    <span className="ml-2 text-xs text-muted-foreground">{fullNavItems.find(item => item.href === result.page)?.title}</span>
+                  </li>)}
+                </ul>
+              )}
+          </DialogContent>
+        </Dialog>
 
         <main
           className={cn(
@@ -238,7 +288,7 @@ export default function DashboardLayout() {
           )}
         >
           <OfflineEntryStatus />
-          <Outlet />
+          <Outlet key={location.search} />
         </main>
 
         {isStaff && <StaffBottomNav />}

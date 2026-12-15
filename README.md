@@ -2,18 +2,18 @@
 
 For Docker Compose, Render, environment variables, and safe database setup, see [Deployment](DEPLOYMENT.md).
 
-## Authentication setup
+## Database setup
 
-For an existing PostgreSQL database, run each pending additive SQL migration once from `server/`, then regenerate the Prisma client before starting the API.
+For a fresh database or a database managed by Prisma migrations, run these commands from `server/` before starting the API.
 
 ```sh
-npx prisma db execute --schema prisma/schema.prisma --file prisma/refresh-sessions.sql
-npx prisma db execute --schema prisma/schema.prisma --file prisma/auth-limits-batch-health.sql
-npx prisma db execute --schema prisma/schema.prisma --file prisma/system-settings.sql
+npx prisma migrate deploy
 npx prisma generate
 ```
 
-For a new database, `npx prisma db push` creates the full schema, including the refresh-session tables.
+For an existing database without migration history, follow the [database adoption instructions](DEPLOYMENT.md#bring-an-existing-farm-database). The `/healthz` endpoint checks that the batch health migration is present as well as database connectivity.
+
+## Authentication setup
 
 Access tokens expire after 15 minutes. Refresh cookies rotate on use and have a fixed seven-day session lifetime from login. The first deployment of this change prompts existing users to sign in again.
 
@@ -41,50 +41,56 @@ Set `AUTH_TRUST_PROXY` only behind a trusted reverse proxy. Supply a comma-separ
 
 The API assigns every new animal a permanent Pig ID when it is saved, such as `SOW-18A4F2C97B05`. Confirming a mating creates a scheduled farrowing record. Enter the farrowing results in that record, then select the corresponding farrowing record when entering weaning results. The linked weaning record keeps its measured results when the source dates are corrected. Open farm views refresh after changes in other tabs in the same browser and when they regain focus.
 
-## Batch health predictions
+## Batch health assessments
 
-In **Health & Medication**, select a weaning batch. The screen checks it on selection and once per minute while open. The API tries LSTM inference on each assessment, so successful inference automatically replaces an earlier fallback result. PostgreSQL stores assessment changes with source, input indicators, and either the model version or the fallback evidence and policy revision.
+Open **Dashboard** or **Health & Medication**, select a batch and choose **Check now**. The assessment uses completed weaning records. A configured LSTM service receives the latest 30 complete recorded UTC dates for the selected batch. When the model cannot run, SwineSys uses the approved farm rule policy. The risk trend plots saved classifications over time and identifies their source. The Notifications panel and historical alert details show the model's ranked feature contributions or the triggered farm thresholds.
 
-Set the batch-health options in `server/.env` for local development. Restart the API after changing them.
+### When AI cannot run
 
-Set `BATCH_HEALTH_LSTM_URL` to the full HTTP(S) inference URL. The API sends a JSON POST with `batchNumber` and `indicators`, whose keys are `mortalityPercent`, `feedKgPerWeanedPiglet`, and `averageWeightKg`. Missing values are sent as JSON `null`. A valid response is `{"status":"ready","risk":"NORMAL","modelVersion":"your-model-version"}`, with `AT_RISK` and `CRITICAL` also accepted. A response with `status: "retraining"` or `status: "unavailable"`, a non-success HTTP response, invalid output, or a timeout triggers fallback. The timeout defaults to 2,000 milliseconds and can be set with `BATCH_HEALTH_LSTM_TIMEOUT_MS`.
+SwineSys skips inference when no model endpoint is configured or the batch has fewer than 30 distinct dates with complete measurements. If the service is unreachable, retraining, times out, or returns an invalid classification or explanation, SwineSys falls back to the current approved thresholds. When the fallback has no approved policy or lacks required measurements, SwineSys saves the check with no risk classification and shows the reason. The next check can use the model again once it is available. A failed model call never turns into a Low Risk result by default.
 
-Set `BATCH_HEALTH_THRESHOLDS` to a JSON object with this structure. Replace the placeholders with approved settings before use.
+The [model integration and verification notes](AI_MODEL_IMPLEMENTATION_STATUS.md) describe what is required to run a trained deployment. The [scope and limitations](SCOPE_AND_LIMITATIONS.md), [farm staff quick reference](public/farm-staff-quick-reference.html), and in-app privacy notice are part of the panel submission.
 
-```text
-{
-  "revision": "<approved policy ID>",
-  "basis": "<approval or calibration reference and observation period>",
-  "mortalityPercent": { "atRisk": <number>, "critical": <number> },
-  "feedKgPerWeanedPiglet": { "atRisk": <number>, "critical": <number> },
-  "averageWeightKg": { "atRisk": <number>, "critical": <number> }
-}
-```
+### Farm thresholds
 
-The app uses the latest record per identified litter or farrowing record in the batch. It calculates recorded mortality as `100 × deaths ÷ (weaned + deaths)`, feed as `total recorded kilograms ÷ piglets weaned`, and average weaning weight weighted by the number weaned. Enter feed for a consistent observation period across cohorts and approve the feed limits against that same period. Review historical records with farm health staff before enabling thresholds, and record the reference and observation period in `basis`. At startup, the API checks that mortality cutoffs satisfy `0 < atRisk < critical ≤ 100`, feed satisfies `0 ≤ critical < atRisk`, and weight satisfies `0 < critical < atRisk`. A mortality breach is at or above the configured limit. Feed and weight breach at or below their limits. The highest observed severity wins, and **Normal** requires all three indicators. If the model fails and no approved policy is configured, the screen reports that the batch could not be assessed.
+As an Admin, open **Settings → Batch health thresholds**. Enter a revision and approval or source reference, then save warning and critical limits for all three indicators. Include the feed observation period in the reference so recorded feed and thresholds are comparable. Saved policies apply to new assessments immediately. The page lists the 20 most recent changes, and the database retains each revision and actor.
 
-### Fallback events
+No numerical defaults are installed. An existing valid, approved `BATCH_HEALTH_THRESHOLDS` environment policy remains usable until an Admin saves a policy. Invalid environment settings do not prevent the server from starting. An environment policy has no recorded update date.
 
-Each evaluation that uses the configured rules writes a JSON `batch_health_fallback` event to the API's standard output. The event records the UTC time, pseudonymous `batchReference`, fallback reason, model availability, method, risk, and the three batch indicators. When the rules lack enough indicators, the risk is `null` and `assessmentStatus` records the reason. If rules are unavailable because the policy is missing, the API writes `batch_health_unavailable` with a null prediction method. When both the model URL and policy are missing, the API logs that configuration warning once per process. Error details include only an allowlisted error code and, for an unsuccessful HTTP response, the status code.
+| Required indicator | Calculation | Threshold interpretation |
+|---|---|---|
+| Mortality percentage | `100 × deaths / (weaned + deaths)` using recorded weaning mortality. | At or above the warning or critical level. Require `0 < warning < critical ≤ 100`. |
+| Feed per weaned piglet | Total recorded feed in kg divided by the number weaned. All contributing cohort feed measurements must be present. | At or below the warning or critical level. Require `0 ≤ critical < warning`. |
+| Average weaning weight | Mean of each recorded average weight weighted by its number weaned. Positively sized cohorts need a positive recorded weight. | At or below the warning or critical level. Require `0 < critical < warning`. |
 
-Match a log's `batchReference` to `evidence.batchReference` on the authenticated assessment response or in PostgreSQL. Unclassified assessments return the reference at the top level of the response. The reference is stable across API instances that use the same signing key. Events omit raw batch names, credentials, request and response bodies, service URLs, and stack traces.
+The system uses the latest completed non-future record per litter or linked farrowing record. It preserves numeric zero and returns null for missing or unusable measurements. Comparable weight change and linked symptom observations are contextual fields without scoring thresholds. Weight change requires an earlier dated measurement from every contributing weighed cohort.
 
-### LSTM alert explanations
+With a policy and all required indicators, the strongest triggered rule determines **High Risk** or **Moderate Risk**. Measurements within all configured ranges produce **Low Risk**. A missing measurement yields **Insufficient Data** even when another recorded indicator breaches a threshold. The breached rule and missing measurements still appear in the findings. Without a valid policy the status is `configuration_required`, and the risk classification remains `insufficient_data`.
 
-For **At Risk** and **Critical** predictions, the inference service can include an optional `explanationTrace` in the same `ready` response. The API uses Integrated Gradients to attribute the selected class score to the input features relative to a reference sequence. The health panel shows the largest feature contributions and whether each raised or lowered the score. Rule-based alerts show the policy thresholds that fired. [Integrated Gradients paper](https://proceedings.mlr.press/v70/sundararajan17a.html).
+### API
 
-| Trace field | Value |
-| --- | --- |
-| `targetRisk`, `modelVersion` | Exact matches for the predicted class and model version in the enclosing response |
-| `baselineId` | Identifier for the reference sequence or its selection policy, using letters, numbers, periods, underscores, or hyphens |
-| `features` | Model column order using distinct keys from `mortalityPercent`, `feedKgPerWeanedPiglet`, and `averageWeightKg` |
-| `input`, `baseline` | Matching time-by-feature matrices with 1 to 256 rows, in the trained model's input units |
-| `gradients` | Between 17 and 129 matrices of the same shape, ordered from baseline to input at equal intervals and including both endpoints |
-| `scoreAtInput`, `scoreAtBaseline` | The selected class's pre-softmax score evaluated at the input and baseline |
+| Method and path | Scope |
+|---|---|
+| `GET /api/health/batches` | Authenticated batch selector, including previously registered batches. |
+| `POST /api/health/batch-predictions` | Authenticated evaluation with JSON `{ "batchNumber": "…" }`. An unknown batch returns 404. |
+| `GET /api/health/batch-health-policy` | Admin-only active policy and recent audit entries. |
+| `PUT /api/health/batch-health-policy` | Admin-only create a validated policy revision. Payload uses `revision`, `basis`, and the keys `mortalityPercent`, `feedKgPerWeanedPiglet`, `averageWeightKg`, each with numeric `atRisk` and `critical`. Invalid settings return 400. |
 
-The inference service must use the same weights and preprocessing as the prediction, supply the actual input sequence, and choose a reference that makes sense for the batch's production stage. At step `k` of `n` intervals, evaluate the gradient of the selected class score with respect to the model inputs at `baseline + (k/n) × (input - baseline)`. Keep masks and any non-attributed inputs fixed at the prediction values. The API integrates the gradients by the trapezoidal rule, sums each feature's contribution across time, and checks that the total agrees with the score change within 5% or an absolute floor of 0.000001. It stores the validated attribution summary in prediction evidence. Missing, malformed, or inconsistent traces leave the alert valid and its model explanation unavailable. The repo does not contain the trained LSTM or its inference implementation. [TensorFlow gradient examples](https://www.tensorflow.org/tutorials/interpretability/integrated_gradients) and [PyTorch attribution reference](https://captum.ai/api/integrated_gradients.html).
+Assessment responses identify `predictionMethod` as `lstm` or `rule_based`, and include `modelAvailability`, `assessmentStatus`, `riskClassification`, the most recent `healthIndicators`, `findings`, `recommendations`, `healthObservations`, `policyRevision`, and `assessedAt`. For an unavailable check, `risk` and `source` are null. The `evidence` field stores model history eligibility and the selected method's explanation when available. History callers can continue using `risk`, `source`, `indicators`, `checked_at`, and `recorded_at`. Risk values `NORMAL`, `AT_RISK`, and `CRITICAL` correspond to Low, Moderate, and High Risk.
 
-Run `npm test` from `server/` to check authentication, batch health, settings, and record workflows. The integration tests create and remove isolated PostgreSQL schemas using `TEST_DATABASE_URL` or, if unset, `DATABASE_URL`.
+Run the server tests with `npm test` from `server/` against an isolated PostgreSQL database. Set `TEST_DATABASE_URL` explicitly when running integration tests.
+
+### Rule-based implementation and verification
+
+- Added `server/src/services/batchHealthPolicy.ts`, `src/pages/BatchHealthSettings.tsx`, and `server/prisma/migrations/202612140002_batch_health_policy/migration.sql`. The migration adds the append-only policy audit table. Existing farm and assessment records are preserved.
+- Updated `server/prisma/schema.prisma`, `server/src/app.ts`, `server/src/config/batchHealth.ts`, `server/src/routes/healthRoutes.ts`, `server/src/services/batchHealth.ts`, `server/src/services/batchHealthHistory.ts`, `server/tests/batchHealth.test.ts`, and `server/tests/system.test.ts`.
+- Updated `src/App.tsx`, `src/pages/Dashboard.tsx`, `src/pages/Settings.tsx`, `src/components/BatchHealthPredictions.tsx`, `src/components/BatchHealthHistory.tsx`, `src/lib/healthAssessment.ts`, and `src/sw.ts`. Health & Medication uses the updated shared assessment panel.
+- Updated `.env.example`, `docker-compose.yml`, `DEPLOYMENT.md`, and this README.
+
+For a new checkout, install the root and server dependencies, configure PostgreSQL, and run `npx prisma migrate deploy` and `npx prisma generate` from `server/`. Start the API with `npm run dev` from `server/` and Vite with `npm run dev` from the project root. If Windows locks Prisma's engine DLL during generation, stop the local API and restart it after generation.
+
+On 14 December 2026, the ten-test suite passed in disposable PostgreSQL. Frontend and backend TypeScript builds passed, and Vite built the production SPA, manifest, and service worker. Chrome verified the unconfigured state, the administrator policy save and audit view, and a rule-based Moderate Risk result on Dashboard and Health using only disposable test fixtures. Those fixture thresholds were never saved to the local farm database.
+
 
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 

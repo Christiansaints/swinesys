@@ -140,17 +140,23 @@ export default function IncomeExpenditure() {
   const totalExpense = records.filter(r => r.transaction_type === "Expense").reduce((s, r) => s + Number(r.amount), 0);
   const netProfit = totalIncome - totalExpense;
 
-  const months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-  const monthlyFlow = months.map((month, i) => {
-    const income = records.filter(r => r.transaction_type === "Income" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0);
-    const expense = records.filter(r => r.transaction_type === "Expense" && r.transaction_date && new Date(r.transaction_date).getMonth() === i).reduce((s, r) => s + Number(r.amount), 0);
-    return { month, income, expense, net: income - expense };
-  }).filter(m => m.income > 0 || m.expense > 0);
+  const byMonth = new Map<string, { month: string; income: number; expense: number; net: number }>();
+  for (const record of records) {
+    const date = new Date(record.transaction_date);
+    if (!Number.isFinite(date.getTime()) || !['Income', 'Expense'].includes(record.transaction_type)) continue;
+    const month = date.toISOString().slice(0, 7);
+    const totals = byMonth.get(month) ?? { month, income: 0, expense: 0, net: 0 };
+    if (record.transaction_type === 'Income') totals.income += Number(record.amount);
+    else totals.expense += Number(record.amount);
+    totals.net = totals.income - totals.expense;
+    byMonth.set(month, totals);
+  }
+  const monthlyFlow = [...byMonth.values()].sort((a, b) => a.month.localeCompare(b.month));
 
   const incomeBreakdownList = records
     .filter(r => r.transaction_type === "Income")
     .reduce((acc: any, r) => {
-      const dateStr = new Date(r.transaction_date).toLocaleDateString();
+      const dateStr = new Date(r.transaction_date).toISOString().slice(0, 10);
       const key = `${r.category}_${dateStr}`;
       if (!acc[key]) acc[key] = { category: r.category, date: dateStr, amount: 0 };
       acc[key].amount += Number(r.amount);
@@ -168,7 +174,7 @@ export default function IncomeExpenditure() {
   const expenseBreakdownList = records
     .filter(r => r.transaction_type === "Expense")
     .reduce((acc: any, r) => {
-      const dateStr = new Date(r.transaction_date).toLocaleDateString();
+      const dateStr = new Date(r.transaction_date).toISOString().slice(0, 10);
       const key = `${r.category}_${dateStr}`;
       if (!acc[key]) acc[key] = { category: r.category, date: dateStr, amount: 0 };
       acc[key].amount += Number(r.amount);

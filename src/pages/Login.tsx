@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { authErrorMessage, authRetryAfter } from '../services/api';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -75,6 +75,7 @@ export default function Login() {
               {loading ? 'Signing in...' : retryAfter ? 'Please wait' : 'Sign In'}
             </Button>
           </form>
+          <Link className="mt-4 block text-center text-sm text-primary underline" to="/privacy">Data privacy notice</Link>
         </CardContent>
       </Card>
     </div>

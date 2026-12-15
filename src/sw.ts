@@ -4,7 +4,7 @@ import { ExpirationPlugin } from 'workbox-expiration';
 import { cleanupOutdatedCaches, createHandlerBoundToURL, precacheAndRoute } from 'workbox-precaching';
 import { NavigationRoute, registerRoute } from 'workbox-routing';
 import { NetworkFirst } from 'workbox-strategies';
-import { entryPaths, listOfflineEntries, SYNC_FARM_ENTRIES, syncOfflineEntries } from './lib/offlineEntries';
+import { canReplayEntry, listOfflineEntries, SYNC_FARM_ENTRIES, syncOfflineEntries } from './lib/offlineEntries';
 
 declare const self: ServiceWorkerGlobalScope & { __WB_MANIFEST: Array<string | { url: string; revision: string | null }> };
 
@@ -17,12 +17,12 @@ clientsClaim();
 cleanupOutdatedCaches();
 precacheAndRoute(self.__WB_MANIFEST);
 registerRoute(new NavigationRoute(createHandlerBoundToURL('/index.html'), {
-  denylist: [/^\/api(?:\/|$)/, /^\/healthz(?:\/|$)/],
+  denylist: [/^\/api(?:\/|$)/, /^\/healthz(?:\/|$)/, /^\/farm-staff-quick-reference\.html(?:\?|$)/],
 }));
 
 registerRoute(
   ({ sameOrigin, url, request }) => sameOrigin && url.pathname.startsWith('/api/') &&
-    !/^\/api\/(?:auth|users|settings|health\/batch-predictions)(?:\/|$)/.test(url.pathname) &&
+    !/^\/api\/(?:auth|users|settings|analytics\/(?:search|notifications)|health\/(?:batch-predictions|batch-timeline|batch-health-policy|batches))(?:\/|$)/.test(url.pathname) &&
     request.headers.has('Authorization') && validScope(request.headers.get(scopeHeader)),
   new NetworkFirst({
     cacheName,
@@ -70,11 +70,14 @@ async function replayInBackground() {
     const { id } = await profile.json() as { id: string };
     try {
       const complete = await syncOfflineEntries(id, async entry => {
-        if (!entryPaths.has(entry.path)) return 400;
+        if (!canReplayEntry(entry)) return 400;
         const response = await fetch(`/api${entry.path}`, {
-          method: 'POST',
-          headers: { Authorization: authorization, 'Content-Type': 'application/json', 'Idempotency-Key': entry.id },
-          body: JSON.stringify(entry.data),
+          method: entry.method ?? 'POST',
+          headers: {
+            Authorization: authorization, 'Content-Type': 'application/json', 'Idempotency-Key': entry.id,
+            ...(entry.method ? { 'If-Match': '"' + entry.revision + '"' } : {}),
+          },
+          body: entry.method === 'DELETE' ? undefined : JSON.stringify(entry.data),
         });
         await response.body?.cancel().catch(() => {});
         return response.status;

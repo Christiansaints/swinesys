@@ -1,4 +1,5 @@
 import express, { type ErrorRequestHandler } from 'express';
+import { Prisma } from '@prisma/client';
 import cors from 'cors';
 import helmet from 'helmet';
 import { frontendOrigins } from './config/auth';
@@ -39,7 +40,11 @@ app.use(express.json());
 app.get('/healthz', async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    await prisma.$queryRaw`SELECT 1`;
+    await prisma.$queryRaw`
+      SELECT h."purpose", h."comments", h."batch_number", h."assessment_id", h."revision", b."number"
+      FROM "HealthRecord" h CROSS JOIN "FarmBatch" b CROSS JOIN "BatchHealthPolicyRevision"
+      LIMIT 0
+    `;
     res.json({ status: 'ok' });
   } catch {
     res.status(503).json({ status: 'unavailable' });
@@ -47,6 +52,14 @@ app.get('/healthz', async (_req, res) => {
 });
 
 app.post(offlineEntryRoutes, authenticateOfflineSubmission, reserveOfflineSubmission);
+
+app.get('/api/privacy-notice', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({
+    controller: process.env.PRIVACY_CONTROLLER_NAME?.trim() || null,
+    contact: process.env.PRIVACY_CONTACT_EMAIL?.trim() || null,
+    retention: process.env.PRIVACY_RETENTION_NOTICE?.trim() || null,
+  });
+});
 
 // Routes that both staff and admin can access
 app.use('/api/auth', authRoutes);
@@ -85,6 +98,13 @@ const handleError: ErrorRequestHandler = (error: unknown, _req, res, next) => {
   };
   if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500) {
     res.status(status).json({ error: clientMessages[status] ?? 'The request could not be processed.' });
+    return;
+  }
+  if (error instanceof Prisma.PrismaClientKnownRequestError &&
+      (error.code === 'P2021' || error.code === 'P2022' ||
+        (error.code === 'P2010' && (error.meta?.code === '42P01' || error.meta?.code === '42703')))) {
+    console.error('[Database schema]', error.code, _req.method, _req.path);
+    res.status(503).json({ error: 'The database schema needs an update before this page can load.' });
     return;
   }
   console.error(error);

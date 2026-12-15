@@ -47,8 +47,12 @@ interface ProductionData {
     postWeaningLiveability: number;
     postWeaningLiveabilityRate: number;
   };
+  currentStock?: {
+    weaners: number;
+    growers: number;
+    maturedPigs: number;
+  };
   maturity: {
-    pigsRaisedToMaturity: number;
     totalPigsSold: number;
     totalSalesIncome: number;
   };
@@ -203,8 +207,7 @@ export default function ProductionSummary() {
     </div>
   );
 
-  const { preWeaning, weaning, maturity } = prodData;
-  const mortalityPct = preWeaning.preWeaningMortalityRate;
+  const { preWeaning, weaning, currentStock, maturity } = prodData;
 
   // ── KPI Cards ─────────────────────────────────────────────────────────────
   const kpiCards = [
@@ -229,7 +232,7 @@ export default function ProductionSummary() {
     {
       label: "Remaining Stock",
       value: totals.remaining.toLocaleString(),
-      sub: `Available in inventory`,
+      sub: "Sum of monthly remaining counts",
       icon: PiggyBank,
       color: "text-purple-600",
       border: "border-l-purple-500",
@@ -238,11 +241,11 @@ export default function ProductionSummary() {
     {
       label: "Total Mortality",
       value: totals.mortality.toLocaleString(),
-      sub: `${mortalityPct}% mortality rate`,
+      sub: "Farrowing and weaning losses in selected months",
       icon: AlertTriangle,
-      color: mortalityPct > 10 ? "text-red-600" : "text-amber-600",
-      border: mortalityPct > 10 ? "border-l-red-500" : "border-l-amber-500",
-      bg: mortalityPct > 10 ? "bg-red-50 dark:bg-red-950/30" : "bg-amber-50 dark:bg-amber-950/30",
+      color: "text-amber-600",
+      border: "border-l-amber-500",
+      bg: "bg-amber-50 dark:bg-amber-950/30",
     },
     {
       label: "M : F Ratio",
@@ -326,7 +329,7 @@ export default function ProductionSummary() {
       </div>
 
       {/* ── KPI Detail Cards (3-column) ─────────────────────────────── */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
         {/* Pre-Weaning */}
         <Card className="shadow-sm">
           <CardHeader className="border-b pb-3">
@@ -338,8 +341,8 @@ export default function ProductionSummary() {
             <Table>
               <TableBody>
                 {[
-                  ["Total piglets born (YTD)", preWeaning.totalPigletsBorn, ""],
-                  ["Pre-weaning mortality", preWeaning.preWeaningMortality, "text-red-600"],
+                  ["Total piglets born (all records)", preWeaning.totalPigletsBorn, ""],
+                  ["Mortality recorded at farrowing", preWeaning.preWeaningMortality, "text-red-600"],
                   ["Mortality rate", `${preWeaning.preWeaningMortalityRate}%`, "text-red-600"],
                   ["Liveability rate", `${preWeaning.preWeaningLiveabilityRate}%`, "text-emerald-700"],
                 ].map(([label, val, cls]) => (
@@ -366,7 +369,7 @@ export default function ProductionSummary() {
                 {[
                   ["Total pigs weaned", weaning.totalPigsWeaned, ""],
                   ["Average weaning weight", `${weaning.avgWeaningWeight} kg`, ""],
-                  ["Post-weaning mortality", weaning.postWeaningMortality, "text-red-600"],
+                  ["Additional mortality recorded at weaning", weaning.postWeaningMortality, "text-red-600"],
                   ["Post-weaning liveability", weaning.postWeaningLiveability, "text-emerald-700"],
                   ["Liveability rate", `${weaning.postWeaningLiveabilityRate}%`, "text-emerald-700"],
                 ].map(([label, val, cls]) => (
@@ -380,18 +383,42 @@ export default function ProductionSummary() {
           </CardContent>
         </Card>
 
-        {/* Maturity / Sales */}
         <Card className="shadow-sm">
           <CardHeader className="border-b pb-3">
             <CardTitle className="flex items-center gap-2 text-base">
-              <ShoppingCart className="h-4 w-4 text-emerald-600" /> Maturity & Sales
+              <PiggyBank className="h-4 w-4 text-purple-600" /> Current Weaned Stock
+            </CardTitle>
+            <CardDescription>Estimated from batch records and sales by stage.</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            {currentStock ? <Table>
+              <TableBody>
+                {([
+                  ["Weaners", currentStock.weaners],
+                  ["Growers", currentStock.growers],
+                  ["Matured Pigs", currentStock.maturedPigs],
+                ] as const).map(([label, count]) => (
+                  <TableRow key={label}>
+                    <TableCell className="text-xs text-muted-foreground py-2">{label}</TableCell>
+                    <TableCell className="text-right font-bold text-sm py-2">{count.toLocaleString()}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table> : <p className="px-6 py-3 text-sm text-muted-foreground">Refresh while connected to load current stock.</p>}
+          </CardContent>
+        </Card>
+
+        {/* Sales */}
+        <Card className="shadow-sm">
+          <CardHeader className="border-b pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <ShoppingCart className="h-4 w-4 text-emerald-600" /> Sales Totals
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <Table>
               <TableBody>
                 {[
-                  ["Raised to maturity", maturity.pigsRaisedToMaturity, ""],
                   ["Total pigs sold", maturity.totalPigsSold, ""],
                   ["Total sales income", `₱${maturity.totalSalesIncome.toLocaleString()}`, "text-emerald-700 text-base"],
                 ].map(([label, val, cls]) => (
@@ -563,7 +590,6 @@ export default function ProductionSummary() {
 
                 <tbody>
                   {filteredRows.map((row, idx) => {
-                    const mortalityHighlight = row.mortality > 0 && row.no_born > 0 && (row.mortality / row.no_born) > 0.1;
                     return (
                       <tr
                         key={row.month}
@@ -618,8 +644,7 @@ export default function ProductionSummary() {
                         {/* MORTALITY */}
                         <td className="px-4 py-2.5 text-center">
                           {row.mortality > 0 ? (
-                            <span className={`inline-flex items-center gap-1 font-mono font-semibold ${mortalityHighlight ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400"}`}>
-                              {mortalityHighlight && <AlertTriangle className="h-3 w-3" />}
+                            <span className="inline-flex items-center gap-1 font-mono font-semibold text-amber-600 dark:text-amber-400">
                               {row.mortality}
                             </span>
                           ) : (

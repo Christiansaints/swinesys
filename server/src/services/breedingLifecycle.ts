@@ -12,6 +12,12 @@ export function isWeaningDraft(record: WeaningRecord) {
     record.feed_consumption === null;
 }
 
+export async function lockFarrow(tx: Prisma.TransactionClient, id: string) {
+  const [farrow] = await tx.$queryRaw<FarrowRecord[]>`SELECT * FROM "FarrowRecord" WHERE id = ${id} FOR UPDATE`;
+  if (!farrow) throw new Error('The selected farrowing record no longer exists.');
+  return farrow;
+}
+
 export function addDays(date: Date, days: number) {
   const result = new Date(date);
   result.setUTCDate(result.getUTCDate() + days);

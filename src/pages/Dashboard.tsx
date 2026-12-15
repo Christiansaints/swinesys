@@ -15,29 +15,44 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import { Activity, DollarSign, PiggyBank, Users } from "lucide-react";
-import api from '../services/api';
+import api, { authErrorMessage } from '../services/api';
+import BatchHealthHistory from '@/components/BatchHealthHistory';
+import BatchHealthPredictions from '@/components/BatchHealthPredictions';
 import { useFarmDataRefresh } from '@/hooks/useFarmDataRefresh';
 
 export default function Dashboard() {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const fetchDashboard = () => {
+    setLoading(true);
+    setError('');
     void api.get('/analytics/dashboard')
       .then(res => setData(res.data))
-      .catch(console.error)
+      .catch((failure: unknown) => setError(authErrorMessage(failure, 'Could not load the dashboard.')))
       .finally(() => setLoading(false));
   };
   useEffect(fetchDashboard, []);
   useFarmDataRefresh(fetchDashboard);
 
-  if (loading || !data) return <div className="p-8 text-center text-muted-foreground">Loading dashboard...</div>;
+  if (!data) return (
+    <div className="space-y-3 p-8 text-center text-muted-foreground">
+      <p role="status">{loading ? 'Loading dashboard…' : error || 'Could not load the dashboard.'}</p>
+      {!loading && <Button variant="outline" onClick={fetchDashboard}>Retry</Button>}
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">Dashboard Overview</h1>
+      {error && <div className="flex flex-wrap items-center gap-3 rounded-md border p-3 text-sm">
+        <p role="status">{error} The dashboard is showing the last loaded values.</p>
+        <Button size="sm" variant="outline" onClick={fetchDashboard}>Retry</Button>
+      </div>}
 
       {/* Stat Cards — 2 columns on mobile, 4 on large screens */}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -79,7 +94,7 @@ export default function Dashboard() {
         </Card>
         <Card className="border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Total Revenue</CardTitle>
+            <CardTitle className="text-xs sm:text-sm font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wide">Recorded Revenue (YTD)</CardTitle>
             <div className="p-2 bg-emerald-50 dark:bg-emerald-950/50 rounded-lg">
               <DollarSign className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             </div>
@@ -133,7 +148,7 @@ export default function Dashboard() {
       {/* Recent Activities */}
       <Card>
         <CardHeader>
-          <CardTitle>Recent Activities</CardTitle>
+            <CardTitle>Recent Activities</CardTitle>
           <CardDescription>Latest events recorded in the farm.</CardDescription>
         </CardHeader>
         <CardContent>
@@ -190,6 +205,8 @@ export default function Dashboard() {
           </div>
         </CardContent>
       </Card>
+      <BatchHealthPredictions />
+      <BatchHealthHistory />
     </div>
   );
 }

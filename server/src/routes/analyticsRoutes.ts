@@ -1,13 +1,63 @@
 import express from 'express';
 import prisma from '../config/db';
 import { authenticateToken } from '../middleware/authMiddleware';
+import { matingDraftNotes } from '../services/breedingLifecycle';
+import { completedWeaning, countWeanedStock } from '../services/weanedStock';
+import type { Prisma } from '@prisma/client';
 
 const router = express.Router();
 
 router.use(authenticateToken);
 
+const completedFarrow: Prisma.FarrowRecordWhereInput = {
+  OR: [{ notes: null }, { notes: { not: matingDraftNotes } }],
+};
+const monthKey = (date: Date) => date.toISOString().slice(0, 7);
+
+router.get('/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q.length < 2 || q.length > 100) {
+    res.status(400).json({ error: 'Enter two to 100 search characters.' });
+    return;
+  }
+  const match = { contains: q, mode: 'insensitive' as const };
+  const [stock, farrows, weaning, health, sales] = await Promise.all([
+    prisma.breedingStock.findMany({ where: { OR: [{ pig_id: match }, { breed: match }] }, take: 5, orderBy: { pig_id: 'asc' } }),
+    prisma.farrowRecord.findMany({ where: { litter_id: match }, take: 5, orderBy: { farrow_date: 'desc' } }),
+    prisma.weaningRecord.findMany({ where: { OR: [{ batch_number: match }, { litter_id: match }] }, take: 5, orderBy: { weaning_date: 'desc' } }),
+    prisma.healthRecord.findMany({ where: { OR: [{ administered_to: match }, { medication: match }, { purpose: match }] }, take: 5, orderBy: { treatment_date: 'desc' } }),
+    prisma.salesRecord.findMany({ where: { OR: [{ buyer_name: match }, { pig_id: match }] }, take: 5, orderBy: { sale_date: 'desc' } }),
+  ]);
+  res.set('Cache-Control', 'no-store').json([
+    ...stock.map(row => ({ id: row.id, page: '/breeding-stock', label: row.pig_id, filter: row.pig_id })),
+    ...farrows.map(row => ({ id: row.id, page: '/farrow-records', label: row.litter_id, filter: row.litter_id })),
+    ...weaning.map(row => ({ id: row.id, page: '/weaning-records', label: row.batch_number, filter: row.batch_number })),
+    ...health.map(row => ({ id: row.id, page: '/health', label: [row.administered_to, row.medication, row.purpose].filter(Boolean).join(' · '), filter: q })),
+    ...sales.map(row => ({ id: row.id, page: '/sales', label: row.buyer_name + ' · ' + row.pig_id, filter: q })),
+  ]);
+});
+
+router.get('/notifications', async (_req, res) => {
+  const preferences = await prisma.systemSetting.findUnique({ where: { id: 'singleton' }, select: { notifHealth: true } });
+  const alerts = preferences?.notifHealth === false ? [] : await prisma.$queryRaw<Array<{
+    id: string; batch_number: string; risk: string; source: string; recorded_at: Date; evidence: Prisma.JsonValue;
+  }>>`
+    SELECT id, batch_number, risk, source, recorded_at,
+      jsonb_build_object('explanation', evidence->'explanation', 'findings', evidence->'findings',
+        'modelVersion', evidence->'modelVersion') AS evidence
+    FROM (
+      SELECT DISTINCT ON (batch_number) id, batch_number, risk, source, recorded_at, evidence
+      FROM "BatchHealthPrediction"
+      ORDER BY batch_number, recorded_at DESC, id DESC
+    ) AS latest
+    WHERE risk IN ('AT_RISK', 'CRITICAL')
+    ORDER BY recorded_at DESC, id DESC LIMIT 15
+  `;
+  res.set('Cache-Control', 'no-store').json(alerts);
+});
+
   // Dashboard Analytics
-  router.get('/dashboard', async (req, res) => {
+  router.get('/dashboard', async (_req, res, next) => {
     try {
       const totalPigs = await prisma.breedingStock.count();
       const breedingStock = await prisma.breedingStock.findMany({
@@ -18,17 +68,19 @@ router.use(authenticateToken);
         const isFemale = g === 'SOW' || g === 'GILT' || g === 'FEMALE' || g === 'F';
         return isFemale && /pregnant/i.test(p.breeding_status ?? '');
       }).length;
-        const currentYear = new Date().getFullYear();
+        const now = new Date();
+        const currentYear = now.getUTCFullYear();
       const farrowRecords = await prisma.farrowRecord.findMany({
         where: {
-          farrow_date: { gte: new Date(`${currentYear}-01-01T00:00:00.000Z`) }
+          ...completedFarrow,
+          farrow_date: { gte: new Date(Date.UTC(currentYear, 0, 1)), lte: now }
         }
       });
       const totalBorn = farrowRecords.reduce((acc, rec) => acc + rec.total_born, 0);
 
       const financials = await prisma.financialRecord.findMany({
         where: {
-          transaction_date: { gte: new Date(`${currentYear}-01-01T00:00:00.000Z`) }
+          transaction_date: { gte: new Date(Date.UTC(currentYear, 0, 1)), lte: now }
         }
       });
       const totalRevenue = financials
@@ -36,28 +88,23 @@ router.use(authenticateToken);
         .reduce((acc, f) => acc + f.amount, 0);
 
       // Build dynamic population data for the last 6 months
-      const sixMonthsAgo = new Date();
-      sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 5);
-      sixMonthsAgo.setDate(1);
-      sixMonthsAgo.setHours(0, 0, 0, 0);
+      const sixMonthsAgo = new Date(Date.UTC(currentYear, now.getUTCMonth() - 5, 1));
 
       const farrowHistory = await prisma.farrowRecord.findMany({
-        where: { farrow_date: { gte: sixMonthsAgo } }
+        where: { ...completedFarrow, farrow_date: { gte: sixMonthsAgo, lte: now } }
       });
       const weaningHistory = await prisma.weaningRecord.findMany({
-        where: { weaning_date: { gte: sixMonthsAgo } }
+        where: { ...completedWeaning, weaning_date: { gte: sixMonthsAgo, lte: now } }
       });
 
       const monthlyMap: Record<string, { born: number; mortality: number }> = {};
       for (let i = 5; i >= 0; i--) {
-        const d = new Date();
-        d.setMonth(d.getMonth() - i);
-        const key = d.toLocaleString('default', { month: 'short' });
+        const key = monthKey(new Date(Date.UTC(currentYear, now.getUTCMonth() - i, 1)));
         monthlyMap[key] = { born: 0, mortality: 0 };
       }
 
       farrowHistory.forEach(f => {
-        const m = new Date(f.farrow_date).toLocaleString('default', { month: 'short' });
+        const m = monthKey(f.farrow_date);
         if (monthlyMap[m]) {
           monthlyMap[m].born += f.total_born;
           monthlyMap[m].mortality += f.mortality;
@@ -65,7 +112,7 @@ router.use(authenticateToken);
       });
 
       weaningHistory.forEach(w => {
-        const m = new Date(w.weaning_date).toLocaleString('default', { month: 'short' });
+        const m = monthKey(w.weaning_date);
         if (monthlyMap[m]) {
           monthlyMap[m].mortality += w.mortality;
         }
@@ -88,10 +135,16 @@ router.use(authenticateToken);
 
       // Fetch recent activities with related data
       const [recentFarrow, recentMating, recentHealth, recentWeaning] = await Promise.all([
-        prisma.farrowRecord.findMany({ orderBy: { created_at: 'desc' }, take: 7, include: { sow: true, staff: true } }),
+        prisma.farrowRecord.findMany({ where: completedFarrow, orderBy: { created_at: 'desc' }, take: 7, include: { sow: true, staff: true } }),
         prisma.matingRecord.findMany({ orderBy: { created_at: 'desc' }, take: 7, include: { sow: true, boar: true } }),
-        prisma.healthRecord.findMany({ orderBy: { created_at: 'desc' }, take: 7, include: { pig: true } }),
-        prisma.weaningRecord.findMany({ orderBy: { created_at: 'desc' }, take: 7, include: { sow: true } })
+        prisma.healthRecord.findMany({
+          orderBy: { created_at: 'desc' }, take: 7,
+          select: {
+            id: true, created_at: true, pig_id: true, administered_to: true, illness: true,
+            veterinarian: true, recovery_status: true, pig: { select: { pig_id: true } },
+          },
+        }),
+        prisma.weaningRecord.findMany({ where: completedWeaning, orderBy: { created_at: 'desc' }, take: 7, include: { sow: true } })
       ]);
 
       let activities: any[] = [];
@@ -144,9 +197,8 @@ router.use(authenticateToken);
       const recentActivities = activities.slice(0, 7);
 
       res.json({ totalPigs, pregnantSows, totalBorn, totalRevenue, populationData, recentActivities });
-    } catch (error: any) {
-      console.error('[Analytics /dashboard]', error);
-      res.status(500).json({ error: 'Failed to fetch dashboard data', detail: error.message });
+    } catch (error) {
+      next(error);
     }
   });
 
@@ -154,10 +206,11 @@ router.use(authenticateToken);
 // Production Summary Analytics (Farm Production Dashboard)
 router.get('/production', async (req, res) => {
   try {
-    const [farrowRecords, weaningRecords, salesRecords] = await Promise.all([
-      prisma.farrowRecord.findMany(),
-      prisma.weaningRecord.findMany(),
+    const [farrowRecords, weaningRecords, salesRecords, financialRecords] = await Promise.all([
+      prisma.farrowRecord.findMany({ where: completedFarrow }),
+      prisma.weaningRecord.findMany({ where: completedWeaning }),
       prisma.salesRecord.findMany(),
+      prisma.financialRecord.findMany(),
     ]);
 
     // 1. Pre-Weaning Production Summary
@@ -173,13 +226,45 @@ router.get('/production', async (req, res) => {
     const postWeaningMortality = weaningRecords.reduce((acc, rec) => acc + rec.mortality, 0);
     
     const postWeaningMortalityRate = totalPigsWeaned > 0 ? (postWeaningMortality / totalPigsWeaned) * 100 : 0;
-    const postWeaningLiveability = totalPigsWeaned - postWeaningMortality;
+    const postWeaningLiveability = Math.max(0, totalPigsWeaned - postWeaningMortality);
     const postWeaningLiveabilityRate = totalPigsWeaned > 0 ? (postWeaningLiveability / totalPigsWeaned) * 100 : 0;
 
     // 3. Maturity Data
-    const pigsRaisedToMaturity = postWeaningLiveability; 
+    const stock = countWeanedStock(weaningRecords, salesRecords);
+    const pigsRaisedToMaturity = stock.recorded.maturedPigs;
     const totalPigsSold = salesRecords.reduce((acc, rec) => acc + rec.quantity, 0);
     const totalSalesIncome = salesRecords.reduce((acc, rec) => acc + rec.total_amount, 0);
+    const monthly = new Map<string, {
+      month: string; births: number; weaned: number; mortality: number; feedUsed: number | null;
+      revenue: number; expenses: number; net: number;
+    }>();
+    function month(date: Date) {
+      const key = monthKey(date);
+      const existing = monthly.get(key);
+      if (existing) return existing;
+      const entry = { month: key, births: 0, weaned: 0, mortality: 0, feedUsed: null, revenue: 0, expenses: 0, net: 0 };
+      monthly.set(key, entry);
+      return monthly.get(key)!;
+    }
+    for (const row of farrowRecords) {
+      const totals = month(row.farrow_date);
+      totals.births += row.total_born;
+      totals.mortality += row.mortality;
+    }
+    for (const row of weaningRecords) {
+      const totals = month(row.weaning_date);
+      totals.weaned += row.piglets_weaned;
+      totals.mortality += row.mortality;
+      if (row.feed_consumption !== null) totals.feedUsed = (totals.feedUsed ?? 0) + row.feed_consumption;
+    }
+    for (const row of financialRecords) {
+      const type = row.transaction_type.toLowerCase();
+      if (type !== 'income' && type !== 'expense') continue;
+      const totals = month(row.transaction_date);
+      if (type === 'income') totals.revenue += row.amount;
+      else totals.expenses += row.amount;
+      totals.net = totals.revenue - totals.expenses;
+    }
 
     res.json({
       preWeaning: {
@@ -201,16 +286,13 @@ router.get('/production', async (req, res) => {
         totalPigsSold,
         totalSalesIncome
       },
+      currentStock: stock.available,
       // Additional fields for frontend tables/charts
-      productionData: [
-        // Simple placeholder monthly aggregation (could be refined later)
-        { month: 'Jan', births: totalPigletsBorn, weaned: totalPigsWeaned, mortality: preWeaningMortality, feedUsed: 0, revenue: totalSalesIncome, expenses: 0, net: 0 },
-        { month: 'Feb', births: totalPigletsBorn, weaned: totalPigsWeaned, mortality: preWeaningMortality, feedUsed: 0, revenue: totalSalesIncome, expenses: 0, net: 0 }
-      ],
+      productionData: [...monthly.values()].sort((a, b) => a.month.localeCompare(b.month)),
       totalBirths: totalPigletsBorn,
       totalWeaned: totalPigsWeaned,
       totalSales: totalSalesIncome,
-      avgGrowthRate: 0,
+      avgGrowthRate: null,
       mortalityRate: Number(preWeaningMortalityRate.toFixed(2))
     });
   } catch (error: any) {
@@ -223,41 +305,12 @@ router.get('/production', async (req, res) => {
 router.get('/availability', async (req, res) => {
   try {
     const [weaningRecords, breedingStock, salesRecords] = await Promise.all([
-      prisma.weaningRecord.findMany({ select: { total_left: true, maturity_due_date: true, weaning_date: true } }),
+      prisma.weaningRecord.findMany({ where: completedWeaning, select: { total_left: true, maturity_due_date: true, weaning_date: true } }),
       prisma.breedingStock.findMany({ select: { pig_id: true, breeding_status: true } }),
-      prisma.salesRecord.findMany({ select: { category: true, quantity: true, pig_id: true } })
+      prisma.salesRecord.findMany({ select: { category: true, quantity: true, pig_id: true, sale_date: true } })
     ]);
 
-    // Aggregate sold quantities by category
-    const soldByCategory = salesRecords.reduce((acc, r) => {
-      const cat = (r.category || '').toLowerCase();
-      acc[cat] = (acc[cat] || 0) + (r.quantity || 0);
-      return acc;
-    }, {} as Record<string, number>);
-
-    // Weaners: piglets recently weaned (up to ~60 days post-weaning)
-    const now = new Date();
-    const weaners = weaningRecords
-      .filter(r => {
-        if (!r.weaning_date) return false;
-        const daysSinceWean = (now.getTime() - new Date(r.weaning_date).getTime()) / (1000 * 60 * 60 * 24);
-        return daysSinceWean <= 60 && (!r.maturity_due_date || new Date(r.maturity_due_date) > now);
-      })
-      .reduce((sum, r) => sum + (r.total_left ?? 0), 0);
-
-    // Growers: past weaner stage (> 60 days post-wean) but haven't reached maturity
-    const growers = weaningRecords
-      .filter(r => {
-        if (!r.weaning_date) return false;
-        const daysSinceWean = (now.getTime() - new Date(r.weaning_date).getTime()) / (1000 * 60 * 60 * 24);
-        return daysSinceWean > 60 && (!r.maturity_due_date || new Date(r.maturity_due_date) > now);
-      })
-      .reduce((sum, r) => sum + (r.total_left ?? 0), 0);
-
-    // Matured Pigs: Weaning records where maturity date has passed (excluding breeding stock per user request)
-    const maturedPigs = weaningRecords
-      .filter(r => r.maturity_due_date && new Date(r.maturity_due_date) <= now)
-      .reduce((sum, r) => sum + (r.total_left ?? 0), 0);
+    const { available } = countWeanedStock(weaningRecords, salesRecords);
 
     // Track specific pig_ids that have been sold as spent breeders
     const soldSpentBreederIds = new Set(
@@ -273,17 +326,11 @@ router.get('/availability', async (req, res) => {
       return isSpent && !soldSpentBreederIds.has(p.pig_id);
     }).length;
 
-    // Deduct sold quantities for group-based categories
-    const finalWeaners = Math.max(0, weaners - (soldByCategory['weaners'] || 0));
-    const finalGrowers = Math.max(0, growers - (soldByCategory['growers'] || 0));
-    const finalMaturedPigs = Math.max(0, maturedPigs - (soldByCategory['matured pigs'] || 0));
-    const finalSpentBreeders = spentBreeders; // Already specifically filtered by pig_id
-
     res.json({
-      weaners: finalWeaners,
-      growers: finalGrowers,
-      'matured pigs': finalMaturedPigs,
-      'spent breeders': finalSpentBreeders,
+      weaners: available.weaners,
+      growers: available.growers,
+      'matured pigs': available.maturedPigs,
+      'spent breeders': spentBreeders,
     });
   } catch (error: any) {
     console.error('[Analytics /availability]', error);
@@ -295,10 +342,10 @@ router.get('/availability', async (req, res) => {
 router.get('/monthly-performance', async (req, res) => {
   try {
     const [farrowRecords, salesRecords, breedingStock, weaningRecords] = await Promise.all([
-      prisma.farrowRecord.findMany(),
+      prisma.farrowRecord.findMany({ where: completedFarrow }),
       prisma.salesRecord.findMany(),
       prisma.breedingStock.findMany(),
-      prisma.weaningRecord.findMany()
+      prisma.weaningRecord.findMany({ where: completedWeaning })
     ]);
 
     // Grouping by YYYY-MM
@@ -323,8 +370,7 @@ router.get('/monthly-performance', async (req, res) => {
 
     // Helper to format date to YYYY-MM
     const getMonthKey = (d: Date | string) => {
-      const date = new Date(d);
-      return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+      return monthKey(new Date(d));
     };
 
     // Aggregate Farrowing
@@ -392,7 +438,7 @@ router.get('/monthly-performance', async (req, res) => {
 router.get('/sow-performance', async (req, res) => {
   try {
     const [farrowRecords, stock] = await Promise.all([
-      prisma.farrowRecord.findMany(),
+      prisma.farrowRecord.findMany({ where: completedFarrow }),
       prisma.breedingStock.findMany({ select: { id: true, pig_id: true } })
     ]);
     const idToPigId = stock.reduce((acc, s) => ({ ...acc, [s.id]: s.pig_id }), {} as Record<string, string>);
@@ -421,7 +467,7 @@ router.get('/sow-performance', async (req, res) => {
 router.get('/boar-performance', async (req, res) => {
   try {
     const [farrowRecords, stock] = await Promise.all([
-      prisma.farrowRecord.findMany(),
+      prisma.farrowRecord.findMany({ where: completedFarrow }),
       prisma.breedingStock.findMany({ select: { id: true, pig_id: true } })
     ]);
     const idToPigId = stock.reduce((acc, s) => ({ ...acc, [s.id]: s.pig_id }), {} as Record<string, string>);

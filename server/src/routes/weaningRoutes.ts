@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { FarrowRecord, Prisma, WeaningRecord } from '@prisma/client';
 import prisma from '../config/db';
 import { authenticateToken } from '../middleware/authMiddleware';
-import { isWeaningDraft, weaningDraftRemarks } from '../services/breedingLifecycle';
+import { isWeaningDraft, lockFarrow, weaningDraftRemarks } from '../services/breedingLifecycle';
 import { resolveBreedingStockId } from '../utils/resolvePig';
 import { createCrudRouter } from './crudFactory';
 
@@ -22,12 +22,6 @@ async function normalize(body: Record<string, unknown>) {
   return data;
 }
 
-async function lockFarrow(tx: Prisma.TransactionClient, id: string) {
-  const [farrow] = await tx.$queryRaw<FarrowRecord[]>`SELECT * FROM "FarrowRecord" WHERE id = ${id} FOR UPDATE`;
-  if (!farrow) throw new Error('The selected farrowing record no longer exists.');
-  return farrow;
-}
-
 function sourceFields(farrow: FarrowRecord) {
   return { farrow_id: farrow.id, sow_id: farrow.sow_id, date_born: farrow.farrow_date, litter_id: farrow.litter_id, boar_id: farrow.boar_id };
 }
@@ -35,6 +29,24 @@ function sourceFields(farrow: FarrowRecord) {
 function remainingCount(weaned: number, mortality: number) {
   return Math.max(0, weaned - mortality);
 }
+
+router.get('/', async (_req, res) => {
+  const records = await prisma.weaningRecord.findMany({
+    orderBy: { created_at: 'desc' },
+    include: { sow: true },
+  });
+  const ids = records.flatMap(record => record.farrow_id ? [record.farrow_id] : []);
+  const farrows = ids.length ? await prisma.farrowRecord.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, mortality: true },
+  }) : [];
+  const mortalityByFarrow = new Map(farrows.map(farrow => [farrow.id, farrow.mortality]));
+  res.json(records.map(record => ({
+    ...record,
+    is_draft: isWeaningDraft(record),
+    farrow_mortality: mortalityByFarrow.get(record.farrow_id ?? '') ?? 0,
+  })));
+});
 
 router.post('/', async (req, res) => {
   try {

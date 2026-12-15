@@ -7,6 +7,16 @@ const router = Router();
 
 router.use(authenticateToken);
 
+function saleTotal(quantity: number, weight: number, pricePerKg: number) {
+  if (!Number.isSafeInteger(quantity) || quantity <= 0 ||
+      !Number.isFinite(weight) || weight < 0 || !Number.isFinite(pricePerKg) || pricePerKg < 0) {
+    throw new Error('Enter a positive whole quantity and valid nonnegative weight and price.');
+  }
+  const cents = Math.round(quantity * weight * pricePerKg * 100);
+  if (!Number.isSafeInteger(cents)) throw new Error('The sale total is outside the supported range.');
+  return cents / 100;
+}
+
 function saleIncome(record: SalesRecord) {
   return {
     category: record.category,
@@ -50,7 +60,8 @@ router.post('/', async (req: Request, res: Response) => {
     }
     
     const record = await prisma.$transaction(async tx => {
-      const sale = await tx.salesRecord.create({ data });
+      const total_amount = saleTotal(data.quantity, data.weight, data.price_per_kg);
+      const sale = await tx.salesRecord.create({ data: { ...data, total_amount } });
       await tx.financialRecord.create({
         data: { ...saleIncome(sale), transaction_type: 'Income', receipt_status: 'Issued', reference_id: sale.id },
       });
@@ -71,7 +82,15 @@ router.put('/:id', async (req: Request, res: Response) => {
     }
 
     const record = await prisma.$transaction(async tx => {
-      const sale = await tx.salesRecord.update({ where: { id: req.params.id as string }, data });
+      const id = req.params.id as string;
+      const [existing] = await tx.$queryRaw<SalesRecord[]>`SELECT * FROM "SalesRecord" WHERE id = ${id} FOR UPDATE`;
+      if (!existing) throw new Error('Sales record not found.');
+      const total_amount = saleTotal(
+        data.quantity === undefined ? existing.quantity : data.quantity,
+        data.weight === undefined ? existing.weight : data.weight,
+        data.price_per_kg === undefined ? existing.price_per_kg : data.price_per_kg,
+      );
+      const sale = await tx.salesRecord.update({ where: { id }, data: { ...data, total_amount } });
       await tx.financialRecord.upsert({
         where: { reference_id: sale.id },
         update: saleIncome(sale),

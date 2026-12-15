@@ -28,7 +28,10 @@ export const reserveOfflineSubmission: RequestHandler = async (req: AuthRequest,
     return;
   }
   const userId: string = req.user.id;
-  const fingerprint = createHash('sha256').update(JSON.stringify([req.path, req.body])).digest('hex');
+  const fingerprintBody = req.method === 'POST'
+    ? [req.path, req.body]
+    : [req.method, req.originalUrl, req.get('If-Match'), req.body];
+  const fingerprint = createHash('sha256').update(JSON.stringify(fingerprintBody)).digest('hex');
   const created = await prisma.offlineSubmission.createMany({
     data: { id, user_id: userId, fingerprint },
     skipDuplicates: true,

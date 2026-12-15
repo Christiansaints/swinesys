@@ -44,7 +44,7 @@ const formatAge = (days: number) => {
 const ITEMS_PER_PAGE = 8;
 
 export default function WeaningRecords() {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get("q") ?? "");
   const [penFilter, setPenFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [records, setRecords] = useState<any[]>([]);
@@ -237,10 +237,19 @@ export default function WeaningRecords() {
   const totalPages = Math.ceil(filtered.length / ITEMS_PER_PAGE) || 1;
   const paginated = filtered.slice((page - 1) * ITEMS_PER_PAGE, page * ITEMS_PER_PAGE);
 
-  const totalWeaned = records.reduce((s, r) => s + r.piglets_weaned, 0);
-  const totalMortality = records.reduce((s, r) => s + r.mortality, 0);
-  const avgWeight = records.length > 0 ? (records.reduce((s, r) => s + r.average_weight, 0) / records.length).toFixed(1) : "0.0";
-  const totalFeed = records.reduce((s, r) => s + (r.feed_consumption || 0), 0).toFixed(1);
+  const completed = records.filter(record => !record.is_draft);
+  const totalWeaned = completed.reduce((s, r) => s + r.piglets_weaned, 0);
+  const farrowLosses = new Map(records.filter(r => r.farrow_id).map(r => [r.farrow_id, Number(r.farrow_mortality) || 0]));
+  const totalFarrowMortality = [...farrowLosses.values()].reduce((sum, value) => sum + value, 0);
+  const totalMortality = completed.reduce((s, r) => s + r.mortality, totalFarrowMortality);
+  const completedFarrowIds = new Set(completed.map(r => r.farrow_id));
+  const completedFarrowDeaths = [...farrowLosses].reduce((sum, [id, losses]) => sum + (completedFarrowIds.has(id) ? losses : 0), 0);
+  const completedLosses = completed.reduce((s, r) => s + r.mortality, completedFarrowDeaths);
+  const mortalityBase = totalWeaned + completedFarrowDeaths;
+  const avgWeight = completed.length > 0 ? (completed.reduce((s, r) => s + r.average_weight, 0) / completed.length).toFixed(1) : "0.0";
+  const totalFeed = completed.reduce((s, r) => s + (r.feed_consumption || 0), 0).toFixed(1);
+  const farrowMortality = farrowRecords.find(record => record.id === form.farrow_id)?.mortality
+    ?? (isEditOpen ? currentRecord?.farrow_mortality : 0) ?? 0;
 
   return (
     <div className="flex flex-col gap-6">
@@ -256,9 +265,9 @@ export default function WeaningRecords() {
       </div>
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Total Weaned</CardTitle><Users className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{totalWeaned}</div><p className="text-xs text-muted-foreground">Across {records.length} batches</p></CardContent></Card>
+        <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Total Weaned</CardTitle><Users className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{totalWeaned}</div><p className="text-xs text-muted-foreground">Across {completed.length} completed records</p></CardContent></Card>
         <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Avg Weaning Weight</CardTitle><Scale className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{avgWeight} kg</div><p className="text-xs text-muted-foreground">Target: 7.0+ kg</p></CardContent></Card>
-        <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Pre-Weaning Mortality</CardTitle><TrendingDown className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{totalMortality}</div><p className="text-xs text-muted-foreground">{totalWeaned + totalMortality > 0 ? ((totalMortality / (totalWeaned + totalMortality)) * 100).toFixed(1) : 0}% mortality rate</p></CardContent></Card>
+        <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Recorded Mortality</CardTitle><TrendingDown className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{totalMortality}</div><p className="text-xs text-muted-foreground">{mortalityBase > 0 ? (completedLosses * 100 / mortalityBase).toFixed(1) + '% in completed records' : 'Rate unavailable'}</p></CardContent></Card>
         <Card><CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2"><CardTitle className="text-sm font-medium">Total Feed Consumed</CardTitle><Wheat className="h-4 w-4 text-muted-foreground" /></CardHeader><CardContent><div className="text-2xl font-bold">{totalFeed} kg</div><p className="text-xs text-muted-foreground">Across all weaning batches</p></CardContent></Card>
       </div>
 
@@ -308,10 +317,13 @@ export default function WeaningRecords() {
                   <TableCell><span className="font-semibold text-green-700">{r.piglets_weaned}</span></TableCell>
                   <TableCell>{r.average_weight} kg</TableCell>
                   <TableCell>
-                    {r.mortality > 0 ? (
-                      <Badge variant="destructive">{r.mortality}</Badge>
+                    {r.mortality + (r.farrow_mortality ?? 0) > 0 ? (
+                      <Badge variant="destructive">{r.mortality + (r.farrow_mortality ?? 0)}</Badge>
                     ) : (
                       <span>0</span>
+                    )}
+                    {r.farrow_mortality > 0 && (
+                      <span className="block text-xs text-muted-foreground">{r.farrow_mortality} from farrowing</span>
                     )}
                   </TableCell>
                   <TableCell className="font-bold text-green-700">{r.total_left}</TableCell>
@@ -368,6 +380,7 @@ onValueChange={val => {
     openEdit(linked);
     return;
   }
+  const remaining = Math.max(0, Math.min(farrowRec.born_alive, farrowRec.total_born - farrowRec.mortality));
   setForm(f => ({
     ...f,
     farrow_id: farrowRec.id,
@@ -377,9 +390,9 @@ onValueChange={val => {
     batch_number: `BATCH-${farrowRec.litter_id || farrowRec.id.slice(0, 8)}`,
     date_born: farrowRec.farrow_date?.slice(0, 10) ?? '',
     weaning_date: farrowRec.weaning_due_date?.slice(0, 10) ?? '',
-    piglets_weaned: farrowRec.born_alive ?? 0,
+    piglets_weaned: remaining,
     mortality: 0,
-    total_left: farrowRec.born_alive ?? 0,
+    total_left: remaining,
   }));
 }}
   >
@@ -428,8 +441,11 @@ onValueChange={val => {
               <Input type="number" placeholder="0.0" value={form.average_weight} onChange={e => setForm(f => ({ ...f, average_weight: e.target.value === "" ? "" : Number(e.target.value) }))} />
             </div>
             <div className="space-y-2">
-              <Label className="text-xs font-medium">Mortality</Label>
+              <Label className="text-xs font-medium">{form.farrow_id ? "Additional Mortality" : "Mortality"}</Label>
               <Input type="number" placeholder="0" value={form.mortality} onChange={e => setForm(f => ({ ...f, mortality: e.target.value === "" ? "" : Number(e.target.value) }))} />
+              {form.farrow_id && (
+                <p className="text-xs text-muted-foreground">Farrowing mortality: {farrowMortality}</p>
+              )}
             </div>
             <div className="space-y-2">
               <Label className="text-xs font-medium">Total Left</Label>

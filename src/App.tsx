@@ -20,8 +20,10 @@ const FeedingSchedule = lazy(() => import("./pages/FeedingSchedule"));
 const PerformanceData = lazy(() => import("./pages/PerformanceData"));
 const IncomeExpenditure = lazy(() => import("./pages/IncomeExpenditure"));
 const Settings = lazy(() => import("./pages/Settings"));
+const BatchHealthSettings = lazy(() => import("./pages/BatchHealthSettings"));
 const Survey = lazy(() => import("./pages/Survey"));
 const PigletHistory = lazy(() => import("./pages/PigletHistory"));
+const PrivacyNotice = lazy(() => import("./pages/PrivacyNotice"));
 
 function App() {
   return (
@@ -30,6 +32,7 @@ function App() {
         <Suspense fallback={<div role="status" className="p-8 text-center">Loading SwineSys…</div>}>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/privacy" element={<PrivacyNotice />} />
           
           <Route element={<ProtectedRoute />}>
             <Route path="/" element={<DashboardLayout />}>
@@ -39,6 +42,9 @@ function App() {
               <Route path="mating" element={<Mating />} />
               <Route path="health" element={<HealthMedication />} />
               <Route path="settings" element={<Settings />} />
+              <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
+                <Route path="settings/batch-health" element={<BatchHealthSettings />} />
+              </Route>
               <Route path="breeding-dates" element={<BreedingDates />} />
               <Route path="sales" element={<SalesRecord />} />
               <Route path="feeding" element={<FeedingSchedule />} />

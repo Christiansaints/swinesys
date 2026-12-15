@@ -16,7 +16,8 @@ const traceSchema = z.object({
   scoreAtBaseline: z.number(),
 });
 
-export function explainBatchAlert(rawTrace: unknown, risk: z.infer<typeof alertRisk>, modelVersion: string) {
+export function explainBatchAlert(rawTrace: unknown, risk: z.infer<typeof alertRisk>, modelVersion: string,
+  observations?: ReadonlyArray<Record<typeof batchHealthFeatures[number], number>>) {
   const parsed = traceSchema.safeParse(rawTrace);
   if (!parsed.success) return null;
   const { targetRisk, modelVersion: traceVersion, baselineId, features, input, baseline, gradients, scoreAtInput, scoreAtBaseline } = parsed.data;
@@ -24,6 +25,10 @@ export function explainBatchAlert(rawTrace: unknown, risk: z.infer<typeof alertR
   if (![input, baseline, ...gradients].every(tensor =>
     tensor.length === input.length && tensor.every(step => step.length === features.length)
   )) return null;
+  if (observations && (features.length !== batchHealthFeatures.length || input.length !== observations.length ||
+    input.some((row, step) => row.some((value, column) => Math.abs(value - observations[step][features[column]]) > 1e-8)))) {
+    return null;
+  }
 
   // Integrate each input gradient along the baseline-to-input path, then aggregate time steps by feature.
   const intervals = gradients.length - 1;

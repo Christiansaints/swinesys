@@ -30,6 +30,7 @@ interface SummaryRow {
   id: string;
   category_name: string;
   number_of_pigs: number;
+  automatic_pig_count?: number;
   is_manual_override: boolean;
   manual_pig_count: number | null;
   quantity_per_pig: number;
@@ -47,6 +48,7 @@ const CATEGORY_COLORS: Record<string, string> = {
   "Nursing Sows":   "#8b5cf6",
   "Weaners":        "#f59e0b",
   "Growers":        "#22c55e",
+  "Matured Pigs":   "#0d9488",
   "Breeding Boars": "#3b82f6",
   "Resting Sows":   "#94a3b8",
 };
@@ -55,6 +57,7 @@ const CATEGORY_BG: Record<string, string> = {
   "Nursing Sows":   "bg-purple-50 dark:bg-purple-950/30",
   "Weaners":        "bg-amber-50 dark:bg-amber-950/30",
   "Growers":        "bg-emerald-50 dark:bg-emerald-950/30",
+  "Matured Pigs":   "bg-teal-50 dark:bg-teal-950/30",
   "Breeding Boars": "bg-blue-50 dark:bg-blue-950/30",
   "Resting Sows":   "bg-slate-50 dark:bg-slate-950/30",
 };
@@ -334,7 +337,7 @@ export default function FeedingSchedule() {
               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                 <div>
                   <CardTitle className="flex items-center gap-2 text-lg"><Wheat className="h-5 w-5 text-emerald-600" />Farm Feeding Summary</CardTitle>
-                  <CardDescription>Daily feed requirements per category — auto-calculated from live pig inventory</CardDescription>
+                  <CardDescription>Daily feed requirements based on estimated stock and any manual counts.</CardDescription>
                 </div>
                 <div className="flex gap-2">
                   <Button variant="outline" size="sm" onClick={() => summary && exportCSV(summary.rows, { pigs: summary.totalPigs, feed: summary.totalFeed })}>
@@ -392,9 +395,9 @@ export default function FeedingSchedule() {
                             ) : (
                               <div className="flex items-center justify-center gap-1.5">
                                 <span className="font-mono font-bold text-base">{row.number_of_pigs}</span>
-                                {row.is_manual_override && (
-                                  <Badge variant="outline" className="text-[10px] px-1 py-0 h-4 bg-amber-50 text-amber-700 border-amber-200">Manual</Badge>
-                                )}
+                                {row.is_manual_override && <Badge variant="outline" className="text-[10px] px-1 py-0 h-4 bg-amber-50 text-amber-700 border-amber-200">
+                                  Manual{row.automatic_pig_count !== undefined && ` · Auto ${row.automatic_pig_count}`}
+                                </Badge>}
                               </div>
                             )}
                           </td>
@@ -417,7 +420,7 @@ export default function FeedingSchedule() {
                           <td className="px-4 py-3 text-center">
                             <span className="font-mono font-bold text-base text-emerald-700 dark:text-emerald-400">
                               {editingRow === row.id
-                                ? ((editPigCount === "" ? row.number_of_pigs : Number(editPigCount)) * editQty).toFixed(2)
+                                ? ((editPigCount === "" ? row.automatic_pig_count ?? row.number_of_pigs : Number(editPigCount)) * editQty).toFixed(2)
                                 : row.total_amount.toFixed(2)
                               }
                             </span>

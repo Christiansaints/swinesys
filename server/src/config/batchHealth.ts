@@ -1,13 +1,12 @@
 import 'dotenv/config';
 import { z } from 'zod';
-import { integerEnv } from './integerEnv';
 
 const lowThresholds = z.strictObject({
   atRisk: z.number().positive(),
   critical: z.number().nonnegative(),
 }).refine(rule => rule.critical < rule.atRisk, 'critical must be below atRisk');
 
-const healthPolicySchema = z.strictObject({
+export const healthPolicySchema = z.strictObject({
   revision: z.string().trim().min(1).max(120),
   basis: z.string().trim().min(1).max(500),
   mortalityPercent: z.strictObject({
@@ -36,21 +35,13 @@ export function parseHealthPolicy(input: string): HealthPolicy {
 }
 
 const configuredThresholds = process.env.BATCH_HEALTH_THRESHOLDS?.trim();
-export const healthPolicy = configuredThresholds ? parseHealthPolicy(configuredThresholds) : undefined;
 
-function getModelUrl(value: string | undefined) {
-  if (!value) return undefined;
-  let url: URL;
+export const environmentHealthPolicy = (() => {
+  if (!configuredThresholds) return undefined;
   try {
-    url = new URL(value);
+    return parseHealthPolicy(configuredThresholds);
   } catch {
-    throw new Error('BATCH_HEALTH_LSTM_URL must be an HTTP(S) inference endpoint');
+    console.warn('The environment batch health policy is invalid. An administrator can save a valid policy in Settings.');
+    return undefined;
   }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new Error('BATCH_HEALTH_LSTM_URL must be an HTTP(S) inference endpoint');
-  }
-  return url;
-}
-
-export const healthModelUrl = getModelUrl(process.env.BATCH_HEALTH_LSTM_URL?.trim());
-export const inferenceTimeoutMs = integerEnv('BATCH_HEALTH_LSTM_TIMEOUT_MS', 2_000, 100, 30_000);
+})();
